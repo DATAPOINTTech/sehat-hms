@@ -56,7 +56,7 @@ export default function GlobalSearch() {
           <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
           <input
             type="text"
-            placeholder="Search MR No (e.g. MR-2026-0001), Name, or Phone..."
+            placeholder="Search IPD No, MR No, Name, CNIC, or Phone..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             onFocus={() => {
@@ -103,22 +103,33 @@ export default function GlobalSearch() {
                         {patient.name.charAt(0)}
                       </div>
                       <div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <span className="font-semibold text-sm text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400">
-                            {patient.name}
+                            {patient.prefix ? `${patient.prefix} ` : ''}{patient.name} {patient.surname || ''}
                           </span>
+                          {patient.ipd_no && (
+                            <span className="font-mono text-[11px] font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950 px-1.5 py-0.5 rounded border border-indigo-200 dark:border-indigo-800">
+                              {patient.ipd_no}
+                            </span>
+                          )}
                           <span className="font-mono text-xs font-bold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950 px-1.5 py-0.5 rounded border border-blue-200 dark:border-blue-800">
                             {patient.mr_no}
                           </span>
                         </div>
-                        <div className="text-xs text-slate-500 flex items-center gap-2 mt-0.5">
-                          <span>{patient.gender}</span>
+                        <div className="text-xs text-slate-500 flex items-center gap-2 mt-0.5 flex-wrap">
+                          <span>{patient.patient_type || 'OPD'}</span>
                           <span>•</span>
                           <span>{patient.phone}</span>
-                          {patient.blood_group && (
+                          {patient.cnic && (
                             <>
                               <span>•</span>
-                              <span className="font-bold text-red-500">{patient.blood_group}</span>
+                              <span className="font-mono">{patient.cnic}</span>
+                            </>
+                          )}
+                          {patient.category === 'Panel' && patient.panel_name && (
+                            <>
+                              <span>•</span>
+                              <span className="font-semibold text-emerald-600 dark:text-emerald-400">{patient.panel_name}</span>
                             </>
                           )}
                         </div>

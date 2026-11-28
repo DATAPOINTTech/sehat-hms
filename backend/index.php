@@ -64,6 +64,7 @@ require_once __DIR__ . '/routes/webhooks.php';
 require_once __DIR__ . '/routes/auth.php';
 require_once __DIR__ . '/routes/admin.php';
 require_once __DIR__ . '/routes/hr.php';
+require_once __DIR__ . '/routes/shifts.php';
 require_once __DIR__ . '/services/R2Service.php';
 
 $method = $_SERVER['REQUEST_METHOD'];
@@ -151,6 +152,14 @@ switch ($resource) {
 
     case 'hr':
         handleHrRoutes($db, $method, $uriParts, $queryString);
+        break;
+
+    case 'shifts':
+        handleShiftsRoutes($db, $method, $uriParts, $queryString);
+        break;
+
+    case 'panels':
+        handlePanelsRoutes($db, $method);
         break;
 
     case 'webhooks':

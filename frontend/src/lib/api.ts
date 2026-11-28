@@ -12,6 +12,10 @@ import {
   StaffUser,
   PermissionKey,
   TimeSlot,
+  PanelItem,
+  ShiftSchedule,
+  ShiftSession,
+  CashLedgerEntry,
 } from './types';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api';
@@ -44,9 +48,16 @@ export async function getHealthInfo() {
 }
 
 // Patients API
-export async function getPatients(search?: string): Promise<{ success: boolean; patients: Patient[] }> {
-  const query = search ? `?q=${encodeURIComponent(search)}` : '';
-  return fetchJson(`/patients${query}`);
+export async function getPatients(
+  search?: string,
+  filters?: { type?: string; category?: string }
+): Promise<{ success: boolean; patients: Patient[] }> {
+  const params = new URLSearchParams();
+  if (search) params.set('q', search);
+  if (filters?.type && filters.type !== 'All') params.set('type', filters.type);
+  if (filters?.category && filters.category !== 'All') params.set('category', filters.category);
+  const qs = params.toString();
+  return fetchJson(`/patients${qs ? `?${qs}` : ''}`);
 }
 
 export async function getPatientProfile(id: number): Promise<{
@@ -61,8 +72,127 @@ export async function getPatientProfile(id: number): Promise<{
   return fetchJson(`/patients/${id}`);
 }
 
-export async function registerPatient(data: Partial<Patient>): Promise<{ success: boolean; patient: Patient; mr_no: string }> {
+export async function registerPatient(
+  data: Partial<Patient> & {
+    room_id?: number | null;
+    diagnosis?: string;
+    advance_amount?: number;
+    payment_method?: string;
+    shift_session_id?: number | null;
+    collected_by?: number | null;
+  }
+): Promise<{ success: boolean; patient: Patient; mr_no: string; ipd_no?: string | null }> {
   return fetchJson('/patients', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+}
+
+export async function updatePatientRecord(data: Partial<Patient> & { id: number }) {
+  return fetchJson('/patients/update', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+}
+
+// Panels API
+export async function getPanels(): Promise<{ success: boolean; panels: PanelItem[] }> {
+  return fetchJson('/panels');
+}
+
+// Shift Cash Drawer & Overtime API
+export async function getActiveShift(userId?: number): Promise<{
+  success: boolean;
+  active_shift: ShiftSession | null;
+  transactions: CashLedgerEntry[];
+  last_closed_shift: {
+    id: number;
+    actual_cash: number;
+    expected_cash: number;
+    discrepancy: number;
+    ended_at: string;
+    full_name: string;
+  } | null;
+}> {
+  const query = userId ? `?user_id=${userId}` : '';
+  return fetchJson(`/shifts/active${query}`);
+}
+
+export async function getAllShifts(): Promise<{
+  success: boolean;
+  shifts: ShiftSession[];
+  stats: {
+    total_shifts: number;
+    flagged_shifts: number;
+    overtime_shifts: number;
+    total_shortage: number;
+  };
+}> {
+  return fetchJson('/shifts');
+}
+
+export async function getShiftStaff(): Promise<{
+  success: boolean;
+  staff: { id: number; username: string; full_name: string; role: string; shift?: string }[];
+}> {
+  return fetchJson('/shifts/staff');
+}
+
+export async function getShiftSchedules(): Promise<{
+  success: boolean;
+  schedules: ShiftSchedule[];
+}> {
+  return fetchJson('/shifts/schedules');
+}
+
+export async function saveShiftSchedule(data: {
+  id?: number;
+  shift_name: string;
+  start_time: string;
+  end_time: string;
+}): Promise<{ success: boolean; message: string; id?: number }> {
+  return fetchJson('/shifts/schedules', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+}
+
+export async function deleteShiftSchedule(id: number): Promise<{ success: boolean; message: string }> {
+  return fetchJson('/shifts/schedules/delete', {
+    method: 'POST',
+    body: JSON.stringify({ id }),
+  });
+}
+
+export async function startShiftSession(data: {
+  user_id: number;
+  shift_type: string;
+  is_overtime?: boolean;
+  overtime_reason?: string;
+  opening_cash: number;
+}): Promise<{ success: boolean; message: string; shift: ShiftSession }> {
+  return fetchJson('/shifts/start', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+}
+
+export async function closeShiftSession(data: {
+  shift_id: number;
+  actual_cash: number;
+  overtime_hours?: number;
+  overtime_reason?: string;
+  handover_to_name?: string;
+  closing_notes?: string;
+}): Promise<{
+  success: boolean;
+  status: string;
+  expected_cash: number;
+  actual_cash: number;
+  discrepancy: number;
+  message: string;
+}> {
+  return fetchJson('/shifts/close', {
     method: 'POST',
     body: JSON.stringify(data),
   });
@@ -271,8 +401,24 @@ export async function recordPayment(data: {
   invoice_id: number;
   amount: number;
   payment_method?: string;
+  shift_session_id?: number | null;
+  collected_by?: number | null;
 }) {
   return fetchJson('/billing/pay', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+}
+
+export async function recordAdvancePayment(data: {
+  patient_id: number;
+  amount: number;
+  payment_method?: string;
+  notes?: string;
+  shift_session_id?: number | null;
+  collected_by?: number | null;
+}): Promise<{ success: boolean; message: string; invoice_no: string; invoice_id: number }> {
+  return fetchJson('/billing/advance', {
     method: 'POST',
     body: JSON.stringify(data),
   });

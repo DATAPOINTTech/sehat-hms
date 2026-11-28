@@ -1,10 +1,10 @@
 // frontend/src/app/login/page.tsx
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { LogIn, ShieldCheck, UserCheck, CalendarCheck, Activity, AlertCircle } from 'lucide-react';
+import { LogIn, ShieldCheck, UserCheck, CalendarCheck, Activity, AlertCircle, ArrowRightLeft } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { PermissionKey } from '@/lib/types';
 
@@ -21,7 +21,8 @@ const PERM_DEFAULT_ROUTE: Record<PermissionKey, string> = {
 
 const DEMO_ACCOUNTS = [
   { username: 'admin', label: 'System Admin', role: 'Full Access (All Tabs)', color: 'bg-indigo-600' },
-  { username: 'reception', label: 'Aisha Raza', role: 'Reception & Admission', color: 'bg-blue-600' },
+  { username: 'reception', label: 'Aisha Raza', role: 'Morning Receptionist', color: 'bg-blue-600' },
+  { username: 'amir', label: 'Amir Ali', role: 'Evening Receptionist', color: 'bg-sky-600' },
   { username: 'dr_jenkins', label: 'Dr. Sarah Jenkins', role: 'Doctor, Lab & Admission', color: 'bg-purple-600' },
   { username: 'lab_tech', label: 'Bilal Tariq', role: 'Lab & R2 Reports Only', color: 'bg-cyan-600' },
   { username: 'hr_manager', label: 'Sanaullah Khan', role: 'HR Management Only', color: 'bg-amber-600' },
@@ -35,6 +36,23 @@ export default function StaffLoginPage() {
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [handoverNotice, setHandoverNotice] = useState<{
+    from: string;
+    to: string;
+    cash: number;
+  } | null>(null);
+
+  useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem('sehat_handover_notice');
+      if (raw) {
+        setHandoverNotice(JSON.parse(raw));
+        sessionStorage.removeItem('sehat_handover_notice');
+      }
+    } catch {
+      // ignore storage error
+    }
+  }, []);
 
   const performLogin = async (user: string, pass: string) => {
     setLoading(true);
@@ -69,6 +87,22 @@ export default function StaffLoginPage() {
             <p className="text-xs text-slate-500">Privilege-based access to SEHAT Hospital modules</p>
           </div>
         </div>
+
+        {handoverNotice && (
+          <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2.5">
+            <ArrowRightLeft className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold">
+                Shift Handover from {handoverNotice.from}
+                {handoverNotice.to ? ` to ${handoverNotice.to}` : ''}
+              </p>
+              <p className="mt-0.5">
+                Drawer closed with <strong>Rs. {Number(handoverNotice.cash || 0).toLocaleString()}</strong>. Sign in as{' '}
+                <strong>{handoverNotice.to || 'the incoming receptionist'}</strong> to start the next shift.
+              </p>
+            </div>
+          </div>
+        )}
 
         {error && (
           <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs flex items-center gap-2">
@@ -113,14 +147,9 @@ export default function StaffLoginPage() {
         </form>
 
         <div className="pt-4 border-t border-slate-100 dark:border-slate-800 text-center">
-          <p className="text-xs text-slate-500 mb-2">Are you a patient looking to book an appointment?</p>
-          <Link
-            href="/book"
-            className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 font-bold text-xs rounded-xl transition"
-          >
-            <CalendarCheck className="w-4 h-4" />
-            Go to Patient Portal &amp; Free Slots &rarr;
-          </Link>
+          <p className="text-[11px] text-slate-500">
+            Receptionists: remember to start your <strong>Shift &amp; Cash Drawer</strong> after signing in.
+          </p>
         </div>
       </div>
 

@@ -538,7 +538,7 @@ export default function DoctorConsolePage() {
                       }`}
                     >
                       <p className="line-clamp-1">{test.test_name}</p>
-                      <p className="text-[10px] text-slate-500 font-mono mt-0.5">${Number(test.fee).toFixed(2)}</p>
+                      <p className="text-[10px] text-slate-500 font-mono mt-0.5">Rs. {Number(test.fee).toLocaleString()}</p>
                     </button>
                   );
                 })}
@@ -571,7 +571,7 @@ export default function DoctorConsolePage() {
                     >
                       {availableRooms.map((r) => (
                         <option key={r.id} value={r.id}>
-                          {r.room_number} - {r.ward_category} (${Number(r.daily_rate).toFixed(2)}/day)
+                          {r.room_number} - {r.ward_category} (Rs. {Number(r.daily_rate).toLocaleString()}/day)
                         </option>
                       ))}
                       {availableRooms.length === 0 && (

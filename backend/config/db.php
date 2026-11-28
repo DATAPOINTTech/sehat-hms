@@ -28,6 +28,7 @@ class Database {
             } else {
                 ensureUsersAndHR(self::$instance);
             }
+            ensurePhase1Schema(self::$instance);
         }
 
         return self::$instance;

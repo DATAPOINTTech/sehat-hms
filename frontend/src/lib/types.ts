@@ -3,7 +3,14 @@
 export interface Patient {
   id: number;
   mr_no: string;
+  ipd_no?: string | null;
+  patient_type?: 'OPD' | 'IPD' | 'EPD' | 'Package Patient' | string;
+  prefix?: string;
   name: string;
+  surname?: string;
+  relation_type?: string;
+  guardian_name?: string;
+  cnic?: string;
   gender: string;
   dob: string;
   phone: string;
@@ -11,7 +18,79 @@ export interface Patient {
   address?: string;
   blood_group?: string;
   emergency_contact?: string;
+  category?: 'Self-Pay' | 'Panel' | string;
+  panel_name?: string;
+  panel_ref_no?: string;
+  consultant_id?: number | null;
+  temp_consultant_name?: string;
+  current_room_no?: string;
+  patient_status?: string;
+  consultant_name?: string;
+  active_room_no?: string;
+  active_admission_id?: number | null;
+  display_consultant?: string;
+  display_room?: string;
   created_at?: string;
+}
+
+export interface PanelItem {
+  id: number;
+  name: string;
+  code?: string;
+  is_active: number;
+}
+
+export interface ShiftSchedule {
+  id: number;
+  shift_name: string;
+  start_time: string;
+  end_time: string;
+  is_active: number;
+  label?: string;
+}
+
+export interface ShiftSession {
+  id: number;
+  user_id: number;
+  full_name?: string;
+  username?: string;
+  role?: string;
+  shift_type: 'Morning' | 'Evening' | 'Night' | 'Overtime' | string;
+  is_overtime: number;
+  overtime_hours: number;
+  overtime_reason?: string;
+  opening_cash: number;
+  expected_cash: number;
+  actual_cash?: number | null;
+  discrepancy?: number | null;
+  handover_to_name?: string;
+  closing_notes?: string;
+  status: 'Open' | 'Closed' | 'Flagged';
+  started_at: string;
+  ended_at?: string | null;
+  cash_in?: number;
+  advances_cash?: number;
+  cash_out?: number;
+  non_cash_in?: number;
+}
+
+export interface CashLedgerEntry {
+  id: number;
+  shift_session_id?: number | null;
+  user_id?: number | null;
+  patient_id?: number | null;
+  invoice_id?: number | null;
+  entry_type: string;
+  direction: 'IN' | 'OUT';
+  amount: number;
+  payment_method: string;
+  reference_no?: string;
+  description: string;
+  created_at: string;
+  mr_no?: string;
+  ipd_no?: string;
+  patient_name?: string;
+  staff_name?: string;
 }
 
 export interface Doctor {

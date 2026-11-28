@@ -4,25 +4,51 @@
 import React, { useState, useEffect } from 'react';
 import {
   ShieldCheck, UserPlus, CheckCircle2, Save, RefreshCw,
-  Stethoscope, Receipt, Wrench, Users, Plus
+  Stethoscope, Receipt, Wrench, Users, Plus, Clock, AlertTriangle, Trash2
 } from 'lucide-react';
 import PermissionGuard from '@/components/PermissionGuard';
 import BillingCorrectionModal from '@/components/BillingCorrectionModal';
 import {
   getAdminUsers, createAdminUser, updateUserPermissions,
-  getDoctors, addDoctor, updateDoctor, getBillingOverview
+  getDoctors, addDoctor, updateDoctor, getBillingOverview, getAllShifts,
+  getShiftSchedules, saveShiftSchedule, deleteShiftSchedule
 } from '@/lib/api';
-import { StaffUser, PermissionKey, Doctor, Invoice } from '@/lib/types';
+import { StaffUser, PermissionKey, Doctor, Invoice, ShiftSession, ShiftSchedule } from '@/lib/types';
 import { useAuth } from '@/context/AuthContext';
+
+const HOURS_12 = ['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12'];
+const MINUTES_STEP = ['00', '15', '30', '45'];
+
+function parseTime12(val: string): { hour: string; minute: string; period: 'AM' | 'PM' } {
+  const m = val.trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  if (!m) return { hour: '08', minute: '00', period: 'AM' };
+  return {
+    hour: m[1].padStart(2, '0'),
+    minute: MINUTES_STEP.includes(m[2]) ? m[2] : '00',
+    period: m[3].toUpperCase() === 'PM' ? 'PM' : 'AM',
+  };
+}
+
+function formatTime12(hour: string, minute: string, period: 'AM' | 'PM'): string {
+  return `${hour}:${minute} ${period}`;
+}
 
 export default function AdminAccessPage() {
   const { user: currentUser, refreshUser } = useAuth();
-  const [adminTab, setAdminTab] = useState<'staff' | 'doctors' | 'billing'>('staff');
+  const [adminTab, setAdminTab] = useState<'staff' | 'doctors' | 'billing' | 'shifts'>('staff');
 
   const [users, setUsers] = useState<StaffUser[]>([]);
   const [availablePerms, setAvailablePerms] = useState<{ key: PermissionKey; label: string }[]>([]);
   const [doctors, setDoctors] = useState<Doctor[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [shifts, setShifts] = useState<ShiftSession[]>([]);
+  const [shiftSchedules, setShiftSchedules] = useState<ShiftSchedule[]>([]);
+  const [newSched, setNewSched] = useState({
+    shift_name: '',
+    start_time: '09:00 AM',
+    end_time: '05:00 PM',
+  });
+  const [shiftStats, setShiftStats] = useState({ total_shifts: 0, flagged_shifts: 0, overtime_shifts: 0, total_shortage: 0 });
   const [loading, setLoading] = useState(true);
   const [savingUserId, setSavingUserId] = useState<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -37,7 +63,7 @@ export default function AdminAccessPage() {
     department: 'General OPD',
     email: '',
     phone: '',
-    shift: 'Morning (08:00 - 16:00)',
+    shift: 'Morning (08:00 AM - 04:00 PM)',
     salary: 3500,
     permissions: ['reception'] as PermissionKey[],
   });
@@ -70,17 +96,61 @@ export default function AdminAccessPage() {
 
   const fetchAllAdminData = async () => {
     try {
-      const [uRes, dRes, bRes] = await Promise.all([
+      const [uRes, dRes, bRes, sRes, schedRes] = await Promise.all([
         getAdminUsers(),
         getDoctors(),
         getBillingOverview(),
+        getAllShifts(),
+        getShiftSchedules(),
       ]);
       setUsers(uRes.users || []);
       setAvailablePerms(uRes.available_permissions || []);
       setDoctors(dRes.doctors || []);
       setInvoices(bRes.invoices || []);
+      setShifts(sRes.shifts || []);
+      setShiftSchedules(schedRes.schedules || []);
+      if (sRes.stats) setShiftStats(sRes.stats);
     } catch (e) {
       console.error('Error loading admin data:', e);
+    }
+  };
+
+  const handleSaveSchedule = async (sched: ShiftSchedule) => {
+    try {
+      const res = await saveShiftSchedule({
+        id: sched.id,
+        shift_name: sched.shift_name,
+        start_time: sched.start_time,
+        end_time: sched.end_time,
+      });
+      showToast(res.message);
+      fetchAllAdminData();
+    } catch (e: any) {
+      alert(e.message || 'Failed to save shift schedule');
+    }
+  };
+
+  const handleAddSchedule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newSched.shift_name.trim()) return;
+    try {
+      const res = await saveShiftSchedule(newSched);
+      setNewSched({ shift_name: '', start_time: '09:00 AM', end_time: '05:00 PM' });
+      showToast(res.message);
+      fetchAllAdminData();
+    } catch (e: any) {
+      alert(e.message || 'Failed to add shift schedule');
+    }
+  };
+
+  const handleDeleteSchedule = async (id: number) => {
+    if (!confirm('Remove this custom shift schedule?')) return;
+    try {
+      await deleteShiftSchedule(id);
+      showToast('Shift schedule removed');
+      fetchAllAdminData();
+    } catch (e: any) {
+      alert(e.message || 'Failed to delete schedule');
     }
   };
 
@@ -142,7 +212,7 @@ export default function AdminAccessPage() {
         department: 'General OPD',
         email: '',
         phone: '',
-        shift: 'Morning (08:00 - 16:00)',
+        shift: 'Morning (08:00 AM - 04:00 PM)',
         salary: 3500,
         permissions: ['reception'],
       });
@@ -284,6 +354,22 @@ export default function AdminAccessPage() {
             <Wrench className="w-4 h-4" />
             Billing Corrections ({invoices.length})
           </button>
+          <button
+            onClick={() => setAdminTab('shifts')}
+            className={`px-4 py-2 rounded-xl transition flex items-center gap-1.5 ${
+              adminTab === 'shifts'
+                ? 'bg-rose-600 text-white shadow-sm'
+                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Clock className="w-4 h-4" />
+            Shift Cash Audit ({shifts.length})
+            {shiftStats.flagged_shifts > 0 && (
+              <span className="px-1.5 py-0.5 text-[10px] rounded-full bg-red-600 text-white">
+                {shiftStats.flagged_shifts} Flagged
+              </span>
+            )}
+          </button>
         </div>
 
         {toast && (
@@ -404,7 +490,7 @@ export default function AdminAccessPage() {
                   </div>
                   <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs space-y-1 text-slate-600 dark:text-slate-300">
                     <p>Consultation Room: <strong>{doc.room_no}</strong></p>
-                    <p>Consultation Fee: <strong className="font-mono">${Number(doc.consultation_fee).toFixed(2)}</strong></p>
+                    <p>Consultation Fee: <strong className="font-mono">Rs. {Number(doc.consultation_fee).toLocaleString()}</strong></p>
                   </div>
                 </div>
 
@@ -439,16 +525,16 @@ export default function AdminAccessPage() {
                     </span>
                   </div>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    {inv.patient_name} • Subtotal: ${Number(inv.subtotal).toFixed(2)} | Discount: ${Number(inv.discount).toFixed(2)} | Tax: ${Number(inv.tax).toFixed(2)}
+                    {inv.patient_name} • Subtotal: Rs. {Number(inv.subtotal).toLocaleString()} | Discount: Rs. {Number(inv.discount).toLocaleString()} | Tax: Rs. {Number(inv.tax).toLocaleString()}
                   </p>
                 </div>
 
                 <div className="flex items-center gap-3">
                   <div className="text-right text-xs">
                     <span className="font-mono font-black text-base text-slate-900 dark:text-white block">
-                      ${Number(inv.total_amount).toFixed(2)}
+                      Rs. {Number(inv.total_amount).toLocaleString()}
                     </span>
-                    <span className="text-slate-400">Paid: ${Number(inv.paid_amount).toFixed(2)}</span>
+                    <span className="text-slate-400">Paid: Rs. {Number(inv.paid_amount).toLocaleString()}</span>
                   </div>
                   <button
                     onClick={() => setCorrectingInvoice(inv)}
@@ -460,6 +546,289 @@ export default function AdminAccessPage() {
                 </div>
               </div>
             ))}
+          </div>
+        )}
+
+        {/* TAB 4: Shift Cash Drawer & Custom 12-Hour Shift Timings */}
+        {adminTab === 'shifts' && (
+          <div className="space-y-5">
+            {/* Custom Shift Timing Settings (12-Hour Format) */}
+            <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+                <div>
+                  <h3 className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2">
+                    <Clock className="w-4 h-4 text-blue-600" />
+                    Custom Shift Timings (12-Hour Format)
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Modify shift start and end times in 12-hour AM/PM format, or add custom shifts for Reception &amp; HR.
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                {shiftSchedules.map((sched) => {
+                  const st = parseTime12(sched.start_time);
+                  const et = parseTime12(sched.end_time);
+                  const updateSchedField = (patch: Partial<ShiftSchedule>) => {
+                    setShiftSchedules((prev) =>
+                      prev.map((item) => (item.id === sched.id ? { ...item, ...patch } : item))
+                    );
+                  };
+                  return (
+                    <div
+                      key={sched.id}
+                      className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={sched.shift_name}
+                          onChange={(e) => updateSchedField({ shift_name: e.target.value })}
+                          className="w-36 px-2.5 py-1.5 font-bold border rounded-lg dark:bg-slate-900 dark:border-slate-700"
+                        />
+                        <span className="text-slate-400 hidden sm:inline">({sched.start_time} - {sched.end_time})</span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[11px] font-semibold text-slate-500">Start:</span>
+                        <select
+                          value={st.hour}
+                          onChange={(e) => updateSchedField({ start_time: formatTime12(e.target.value, st.minute, st.period) })}
+                          className="px-2 py-1 border rounded-lg dark:bg-slate-900 dark:border-slate-700 font-mono"
+                        >
+                          {HOURS_12.map((h) => <option key={h} value={h}>{h}</option>)}
+                        </select>
+                        <span>:</span>
+                        <select
+                          value={st.minute}
+                          onChange={(e) => updateSchedField({ start_time: formatTime12(st.hour, e.target.value, st.period) })}
+                          className="px-2 py-1 border rounded-lg dark:bg-slate-900 dark:border-slate-700 font-mono"
+                        >
+                          {MINUTES_STEP.map((m) => <option key={m} value={m}>{m}</option>)}
+                        </select>
+                        <select
+                          value={st.period}
+                          onChange={(e) => updateSchedField({ start_time: formatTime12(st.hour, st.minute, e.target.value as 'AM' | 'PM') })}
+                          className="px-2 py-1 border rounded-lg dark:bg-slate-900 dark:border-slate-700 font-bold"
+                        >
+                          <option value="AM">AM</option>
+                          <option value="PM">PM</option>
+                        </select>
+
+                        <span className="text-[11px] font-semibold text-slate-500 ml-2">End:</span>
+                        <select
+                          value={et.hour}
+                          onChange={(e) => updateSchedField({ end_time: formatTime12(e.target.value, et.minute, et.period) })}
+                          className="px-2 py-1 border rounded-lg dark:bg-slate-900 dark:border-slate-700 font-mono"
+                        >
+                          {HOURS_12.map((h) => <option key={h} value={h}>{h}</option>)}
+                        </select>
+                        <span>:</span>
+                        <select
+                          value={et.minute}
+                          onChange={(e) => updateSchedField({ end_time: formatTime12(et.hour, e.target.value, et.period) })}
+                          className="px-2 py-1 border rounded-lg dark:bg-slate-900 dark:border-slate-700 font-mono"
+                        >
+                          {MINUTES_STEP.map((m) => <option key={m} value={m}>{m}</option>)}
+                        </select>
+                        <select
+                          value={et.period}
+                          onChange={(e) => updateSchedField({ end_time: formatTime12(et.hour, et.minute, e.target.value as 'AM' | 'PM') })}
+                          className="px-2 py-1 border rounded-lg dark:bg-slate-900 dark:border-slate-700 font-bold"
+                        >
+                          <option value="AM">AM</option>
+                          <option value="PM">PM</option>
+                        </select>
+
+                        <button
+                          type="button"
+                          onClick={() => handleSaveSchedule(sched)}
+                          className="ml-2 inline-flex items-center gap-1 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg transition"
+                        >
+                          <Save className="w-3.5 h-3.5" />
+                          Save
+                        </button>
+                        {shiftSchedules.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSchedule(sched.id)}
+                            className="p-1.5 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 rounded-lg"
+                            title="Delete shift schedule"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Add New Custom Shift */}
+              <form onSubmit={handleAddSchedule} className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2 text-xs">
+                <input
+                  type="text"
+                  required
+                  value={newSched.shift_name}
+                  onChange={(e) => setNewSched({ ...newSched, shift_name: e.target.value })}
+                  placeholder="New Shift Name (e.g. Afternoon)"
+                  className="px-3 py-1.5 border rounded-lg dark:bg-slate-800 dark:border-slate-700 w-48"
+                />
+                {(() => {
+                  const nst = parseTime12(newSched.start_time);
+                  const net = parseTime12(newSched.end_time);
+                  return (
+                    <>
+                      <span className="text-slate-500 font-semibold">From:</span>
+                      <select
+                        value={nst.hour}
+                        onChange={(e) => setNewSched({ ...newSched, start_time: formatTime12(e.target.value, nst.minute, nst.period) })}
+                        className="px-2 py-1 border rounded-lg dark:bg-slate-800 dark:border-slate-700 font-mono"
+                      >
+                        {HOURS_12.map((h) => <option key={h} value={h}>{h}</option>)}
+                      </select>
+                      <select
+                        value={nst.minute}
+                        onChange={(e) => setNewSched({ ...newSched, start_time: formatTime12(nst.hour, e.target.value, nst.period) })}
+                        className="px-2 py-1 border rounded-lg dark:bg-slate-800 dark:border-slate-700 font-mono"
+                      >
+                        {MINUTES_STEP.map((m) => <option key={m} value={m}>{m}</option>)}
+                      </select>
+                      <select
+                        value={nst.period}
+                        onChange={(e) => setNewSched({ ...newSched, start_time: formatTime12(nst.hour, nst.minute, e.target.value as 'AM' | 'PM') })}
+                        className="px-2 py-1 border rounded-lg dark:bg-slate-800 dark:border-slate-700 font-bold"
+                      >
+                        <option value="AM">AM</option>
+                        <option value="PM">PM</option>
+                      </select>
+
+                      <span className="text-slate-500 font-semibold ml-1">To:</span>
+                      <select
+                        value={net.hour}
+                        onChange={(e) => setNewSched({ ...newSched, end_time: formatTime12(e.target.value, net.minute, net.period) })}
+                        className="px-2 py-1 border rounded-lg dark:bg-slate-800 dark:border-slate-700 font-mono"
+                      >
+                        {HOURS_12.map((h) => <option key={h} value={h}>{h}</option>)}
+                      </select>
+                      <select
+                        value={net.minute}
+                        onChange={(e) => setNewSched({ ...newSched, end_time: formatTime12(net.hour, e.target.value, net.period) })}
+                        className="px-2 py-1 border rounded-lg dark:bg-slate-800 dark:border-slate-700 font-mono"
+                      >
+                        {MINUTES_STEP.map((m) => <option key={m} value={m}>{m}</option>)}
+                      </select>
+                      <select
+                        value={net.period}
+                        onChange={(e) => setNewSched({ ...newSched, end_time: formatTime12(net.hour, net.minute, e.target.value as 'AM' | 'PM') })}
+                        className="px-2 py-1 border rounded-lg dark:bg-slate-800 dark:border-slate-700 font-bold"
+                      >
+                        <option value="AM">AM</option>
+                        <option value="PM">PM</option>
+                      </select>
+                    </>
+                  );
+                })()}
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg transition"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Add Shift
+                </button>
+              </form>
+            </div>
+
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                <span className="text-[11px] font-bold uppercase text-slate-500">Total Shifts Logged</span>
+                <p className="text-2xl font-black mt-1 text-slate-900 dark:text-white">{shiftStats.total_shifts}</p>
+              </div>
+              <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                <span className="text-[11px] font-bold uppercase text-slate-500">Flagged Discrepancies</span>
+                <p className="text-2xl font-black mt-1 text-red-600">{shiftStats.flagged_shifts}</p>
+              </div>
+              <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                <span className="text-[11px] font-bold uppercase text-slate-500">Overtime Shifts</span>
+                <p className="text-2xl font-black mt-1 text-amber-600">{shiftStats.overtime_shifts}</p>
+              </div>
+              <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                <span className="text-[11px] font-bold uppercase text-slate-500">Cumulative Cash Shortage</span>
+                <p className="text-2xl font-black mt-1 text-rose-600 font-mono">
+                  Rs. {Number(shiftStats.total_shortage).toLocaleString()}
+                </p>
+              </div>
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-x-auto">
+              {shifts.length === 0 ? (
+                <div className="py-12 text-center text-xs text-slate-400">No shift sessions recorded yet.</div>
+              ) : (
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase font-semibold">
+                    <tr>
+                      <th className="px-4 py-3">Staff Seated</th>
+                      <th className="px-4 py-3">Shift &amp; Overtime</th>
+                      <th className="px-4 py-3">Opening</th>
+                      <th className="px-4 py-3">Cash In</th>
+                      <th className="px-4 py-3">Expected</th>
+                      <th className="px-4 py-3">Actual</th>
+                      <th className="px-4 py-3">Short / Excess</th>
+                      <th className="px-4 py-3">Handover / Notes</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {shifts.map((s) => {
+                      const diff = s.discrepancy !== null && s.discrepancy !== undefined ? Number(s.discrepancy) : null;
+                      return (
+                        <tr key={s.id} className={s.status === 'Flagged' ? 'bg-red-50/50 dark:bg-red-950/20' : ''}>
+                          <td className="px-4 py-3">
+                            <p className="font-bold text-slate-900 dark:text-white">{s.full_name}</p>
+                            <p className="text-[11px] text-slate-400">@{s.username} • {s.started_at}</p>
+                          </td>
+                          <td className="px-4 py-3">
+                            <span className="font-semibold text-slate-800 dark:text-slate-200">{s.shift_type}</span>
+                            {(s.is_overtime === 1 || Number(s.overtime_hours) > 0) && (
+                              <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
+                                OT {s.overtime_hours ? `(${s.overtime_hours}h)` : ''}
+                              </span>
+                            )}
+                            {s.overtime_reason && <p className="text-[11px] text-slate-500 mt-0.5">{s.overtime_reason}</p>}
+                          </td>
+                          <td className="px-4 py-3 font-mono">Rs. {Number(s.opening_cash).toLocaleString()}</td>
+                          <td className="px-4 py-3 font-mono text-emerald-600">+Rs. {Number(s.cash_in || 0).toLocaleString()}</td>
+                          <td className="px-4 py-3 font-mono font-bold">Rs. {Number(s.expected_cash).toLocaleString()}</td>
+                          <td className="px-4 py-3 font-mono font-bold">
+                            {s.actual_cash !== null && s.actual_cash !== undefined
+                              ? `Rs. ${Number(s.actual_cash).toLocaleString()}`
+                              : <span className="text-blue-600">Open</span>}
+                          </td>
+                          <td className="px-4 py-3 font-mono font-bold">
+                            {diff === null ? (
+                              <span className="text-slate-400">—</span>
+                            ) : diff < 0 ? (
+                              <span className="inline-flex items-center gap-1 text-red-600">
+                                <AlertTriangle className="w-3.5 h-3.5" />
+                                Shortage Rs. {Math.abs(diff).toLocaleString()}
+                              </span>
+                            ) : diff > 0 ? (
+                              <span className="text-amber-600">+Rs. {diff.toLocaleString()} Excess</span>
+                            ) : (
+                              <span className="text-emerald-600">Balanced</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-[11px] text-slate-500">
+                            {s.handover_to_name && <p>To: <strong>{s.handover_to_name}</strong></p>}
+                            {s.closing_notes && <p>{s.closing_notes}</p>}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
           </div>
         )}
 
@@ -543,10 +912,15 @@ export default function AdminAccessPage() {
                       onChange={(e) => setNewUser({ ...newUser, shift: e.target.value })}
                       className="w-full mt-1 px-3 py-2 text-sm border rounded-xl dark:bg-slate-800 dark:border-slate-700"
                     >
-                      <option>Morning (08:00 - 16:00)</option>
-                      <option>Evening (16:00 - 00:00)</option>
-                      <option>Night (00:00 - 08:00)</option>
-                      <option>Day (09:00 - 17:00)</option>
+                      <option>Morning (08:00 AM - 04:00 PM)</option>
+                      <option>Evening (04:00 PM - 12:00 AM)</option>
+                      <option>Night (12:00 AM - 08:00 AM)</option>
+                      <option>Day (09:00 AM - 05:00 PM)</option>
+                      {shiftSchedules.map((s) => (
+                        <option key={s.id} value={`${s.shift_name} (${s.start_time} - ${s.end_time})`}>
+                          {s.shift_name} ({s.start_time} - {s.end_time})
+                        </option>
+                      ))}
                     </select>
                   </div>
                   <div>

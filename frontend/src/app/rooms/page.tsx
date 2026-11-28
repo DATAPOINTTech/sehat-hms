@@ -208,7 +208,7 @@ export default function RoomsPage() {
                 <div className="flex items-center justify-between text-xs text-slate-500 mt-1">
                   <span>{room.ward_category}</span>
                   <span className="font-mono font-bold text-slate-700 dark:text-slate-300">
-                    ${Number(room.daily_rate).toFixed(2)}/day
+                    Rs. {Number(room.daily_rate).toLocaleString()}/day
                   </span>
                 </div>
 
@@ -232,7 +232,7 @@ export default function RoomsPage() {
                     <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400 pt-1 border-t border-indigo-100 dark:border-indigo-900/40">
                       <span>Stay: {room.current_stay_days || 1} day(s)</span>
                       <span className="font-mono font-bold text-indigo-700 dark:text-indigo-300">
-                        ${Number(room.accumulated_room_charges || 0).toFixed(2)}
+                        Rs. {Number(room.accumulated_room_charges || 0).toLocaleString()}
                       </span>
                     </div>
                   </div>
@@ -329,7 +329,7 @@ export default function RoomsPage() {
                   >
                     {availableRooms.map((r) => (
                       <option key={r.id} value={r.id}>
-                        {r.room_number} ({r.ward_category} - ${Number(r.daily_rate).toFixed(0)}/day)
+                        {r.room_number} ({r.ward_category} - Rs. {Number(r.daily_rate).toLocaleString()}/day)
                       </option>
                     ))}
                   </select>
@@ -410,7 +410,7 @@ export default function RoomsPage() {
                 >
                   {availableRooms.map((r) => (
                     <option key={r.id} value={r.id}>
-                      {r.room_number} - {r.ward_category} (${Number(r.daily_rate).toFixed(0)}/day)
+                      {r.room_number} - {r.ward_category} (Rs. {Number(r.daily_rate).toLocaleString()}/day)
                     </option>
                   ))}
                 </select>

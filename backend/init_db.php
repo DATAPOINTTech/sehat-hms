@@ -354,6 +354,179 @@ function initializeDatabase(PDO $db): void {
         VALUES ($invId2, 'Room', 'General Ward Bed GW-202 (3 Days)', 35.00, 3, 105.00, $admId2)");
 
     ensureUsersAndHR($db);
+    ensurePhase1Schema($db);
+}
+
+/**
+ * Safely adds a column to an existing SQLite table if it does not exist.
+ */
+function addColumnIfMissing(PDO $db, string $table, string $column, string $definition): void {
+    $cols = $db->query("PRAGMA table_info({$table})")->fetchAll(PDO::FETCH_COLUMN, 1);
+    if (!in_array($column, $cols, true)) {
+        $db->exec("ALTER TABLE {$table} ADD COLUMN {$column} {$definition}");
+    }
+}
+
+/**
+ * Ensures Phase 1 tables and columns (IPD/OPD/EPD/Package, CNIC, Panels,
+ * Temporary Consultant, Shift Sessions, Cash Ledger) exist on any database.
+ */
+function ensurePhase1Schema(PDO $db): void {
+    // 1. Patient columns matching hospital register + CNIC + Panel + Temp Doctor
+    addColumnIfMissing($db, 'patients', 'ipd_no', 'TEXT');
+    addColumnIfMissing($db, 'patients', 'patient_type', "TEXT DEFAULT 'OPD'");
+    addColumnIfMissing($db, 'patients', 'prefix', "TEXT DEFAULT 'Mr.'");
+    addColumnIfMissing($db, 'patients', 'surname', "TEXT DEFAULT ''");
+    addColumnIfMissing($db, 'patients', 'relation_type', "TEXT DEFAULT 'S/o'");
+    addColumnIfMissing($db, 'patients', 'guardian_name', "TEXT DEFAULT ''");
+    addColumnIfMissing($db, 'patients', 'cnic', "TEXT DEFAULT ''");
+    addColumnIfMissing($db, 'patients', 'category', "TEXT DEFAULT 'Self-Pay'");
+    addColumnIfMissing($db, 'patients', 'panel_name', "TEXT DEFAULT ''");
+    addColumnIfMissing($db, 'patients', 'panel_ref_no', "TEXT DEFAULT ''");
+    addColumnIfMissing($db, 'patients', 'consultant_id', 'INTEGER');
+    addColumnIfMissing($db, 'patients', 'temp_consultant_name', "TEXT DEFAULT ''");
+    addColumnIfMissing($db, 'patients', 'current_room_no', "TEXT DEFAULT ''");
+    addColumnIfMissing($db, 'patients', 'patient_status', "TEXT DEFAULT 'Registered'");
+
+    // 2. Invoice & Admission shift/temp-doctor linkage
+    addColumnIfMissing($db, 'invoices', 'shift_session_id', 'INTEGER');
+    addColumnIfMissing($db, 'invoices', 'collected_by', 'INTEGER');
+    addColumnIfMissing($db, 'admissions', 'temp_consultant_name', "TEXT DEFAULT ''");
+
+    // 3. Approved Hospital Panels
+    $db->exec("
+        CREATE TABLE IF NOT EXISTS panels (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT UNIQUE NOT NULL,
+            code TEXT DEFAULT '',
+            is_active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+    ");
+
+    $panelCount = (int)$db->query("SELECT COUNT(*) FROM panels")->fetchColumn();
+    if ($panelCount === 0) {
+        $panels = [
+            ['State Life', 'SLIC'],
+            ['Oil & Gas Development Company Limited (OGDCL)', 'OGDCL'],
+            ['Pak Qatar', 'PKQ'],
+            ['Health eConnex', 'HEC'],
+            ['UBL', 'UBL'],
+            ['HBL', 'HBL'],
+            ['UBL Insurers', 'UBLI'],
+            ['Jubilee Insurance', 'JUB'],
+            ['State Life Police Panel', 'SLIC-POL'],
+        ];
+        $pStmt = $db->prepare("INSERT INTO panels (name, code, is_active) VALUES (?, ?, 1)");
+        foreach ($panels as $p) {
+            $pStmt->execute($p);
+        }
+    }
+
+    // 4. Shift Sessions (Seat & Overtime + Drawer Handover Reconciliation)
+    $db->exec("
+        CREATE TABLE IF NOT EXISTS shift_sessions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            shift_type TEXT NOT NULL DEFAULT 'Morning',
+            is_overtime INTEGER NOT NULL DEFAULT 0,
+            overtime_hours REAL NOT NULL DEFAULT 0.0,
+            overtime_reason TEXT DEFAULT '',
+            opening_cash REAL NOT NULL DEFAULT 0.0,
+            expected_cash REAL NOT NULL DEFAULT 0.0,
+            actual_cash REAL,
+            discrepancy REAL,
+            handover_to_name TEXT DEFAULT '',
+            closing_notes TEXT DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'Open',
+            started_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            ended_at TEXT,
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+    ");
+
+    // 5. Immutable Shift Cash Ledger
+    $db->exec("
+        CREATE TABLE IF NOT EXISTS cash_ledger (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            shift_session_id INTEGER,
+            user_id INTEGER,
+            patient_id INTEGER,
+            invoice_id INTEGER,
+            entry_type TEXT NOT NULL,
+            direction TEXT NOT NULL DEFAULT 'IN',
+            amount REAL NOT NULL,
+            payment_method TEXT DEFAULT 'Cash',
+            reference_no TEXT DEFAULT '',
+            description TEXT NOT NULL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+    ");
+
+    // 6. Seed second Evening Receptionist (Amir Ali) if missing on existing DBs
+    $hasAmir = (int)$db->query("SELECT COUNT(*) FROM users WHERE username = 'amir'")->fetchColumn();
+    if ($hasAmir === 0) {
+        $hash = password_hash('password123', PASSWORD_DEFAULT);
+        $db->prepare("
+            INSERT INTO users (username, password_hash, full_name, role, department, email, phone, shift, salary, status, permissions, doctor_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?, null)
+        ")->execute([
+            'amir', $hash, 'Amir Ali', 'Receptionist', 'Front Desk & OPD',
+            'amir@sehat.hospital', '+1-555-0106', 'Evening (04:00 PM - 12:00 AM)', 3200.00,
+            json_encode(['reception', 'admission', 'billing', 'queue_display'])
+        ]);
+    }
+
+    // 7. Shift Schedules (Admin-customizable 12-hour shift timings)
+    $db->exec("
+        CREATE TABLE IF NOT EXISTS shift_schedules (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            shift_name TEXT UNIQUE NOT NULL,
+            start_time TEXT NOT NULL,
+            end_time TEXT NOT NULL,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+    ");
+    $schedCount = (int)$db->query("SELECT COUNT(*) FROM shift_schedules")->fetchColumn();
+    if ($schedCount === 0) {
+        $defaults = [
+            ['Morning', '08:00 AM', '04:00 PM'],
+            ['Evening', '04:00 PM', '12:00 AM'],
+            ['Night', '12:00 AM', '08:00 AM'],
+        ];
+        $sStmt = $db->prepare("INSERT INTO shift_schedules (shift_name, start_time, end_time, is_active) VALUES (?, ?, ?, 1)");
+        foreach ($defaults as $d) {
+            $sStmt->execute($d);
+        }
+    }
+    // Upgrade legacy 24-hour user shift strings to 12-hour format
+    $db->exec("UPDATE users SET shift = 'Morning (08:00 AM - 04:00 PM)' WHERE shift = 'Morning (08:00 - 16:00)'");
+    $db->exec("UPDATE users SET shift = 'Evening (04:00 PM - 12:00 AM)' WHERE shift = 'Evening (16:00 - 00:00)'");
+    $db->exec("UPDATE users SET shift = 'Night (12:00 AM - 08:00 AM)' WHERE shift = 'Night (00:00 - 08:00)'");
+    $db->exec("UPDATE users SET shift = 'Day (09:00 AM - 05:00 PM)' WHERE shift = 'Day (09:00 - 17:00)'");
+
+    // 8. Backfill seeded patients if they still lack Phase 1 fields
+    $needsBackfill = (int)$db->query("SELECT COUNT(*) FROM patients WHERE (cnic IS NULL OR cnic = '') AND mr_no = 'MR-2026-0001'")->fetchColumn();
+    if ($needsBackfill > 0) {
+        $backfills = [
+            ['MR-2026-0001', null, 'OPD', 'Mr.', 'Doe', 'S/o', 'Richard Doe', '42101-1112233-1', 'Self-Pay', '', 1, '', 'Waiting'],
+            ['MR-2026-0002', null, 'OPD', 'Mrs.', 'Garcia', 'W/o', 'Carlos Garcia', '42101-2223344-2', 'Panel', 'State Life', 1, '', 'Waiting'],
+            ['MR-2026-0003', 'IPD-2026-0001', 'IPD', 'Mr.', 'Khan', 'S/o', 'Tariq Khan', '42201-3334455-3', 'Panel', 'Oil & Gas Development Company Limited (OGDCL)', 2, 'GW-202', 'Admitted'],
+            ['MR-2026-0004', 'IPD-2026-0002', 'IPD', 'Ms.', 'Chen', 'D/o', 'David Chen', '42301-4445566-4', 'Self-Pay', '', 2, 'PV-302', 'Admitted'],
+            ['MR-2026-0005', 'IPD-2026-0003', 'IPD', 'Mr.', 'Taylor', 'S/o', 'George Taylor', '42101-5556677-5', 'Panel', 'Jubilee Insurance', 1, 'ICU-402', 'Admitted'],
+            ['MR-2026-0006', null, 'EPD', 'Baby of', 'Zahra', 'D/o', 'Yasmin Zahra', '42101-6667788-6', 'Self-Pay', '', 3, '', 'Emergency'],
+        ];
+        $bStmt = $db->prepare("
+            UPDATE patients
+            SET ipd_no = ?, patient_type = ?, prefix = ?, surname = ?, relation_type = ?, guardian_name = ?,
+                cnic = ?, category = ?, panel_name = ?, consultant_id = ?, current_room_no = ?, patient_status = ?
+            WHERE mr_no = ?
+        ");
+        foreach ($backfills as $b) {
+            $bStmt->execute([$b[1], $b[2], $b[3], $b[4], $b[5], $b[6], $b[7], $b[8], $b[9], $b[10], $b[11], $b[12], $b[0]]);
+        }
+    }
 }
 
 /**
@@ -370,7 +543,7 @@ function ensureUsersAndHR(PDO $db): void {
             department TEXT,
             email TEXT,
             phone TEXT,
-            shift TEXT DEFAULT 'Morning (08:00 - 16:00)',
+            shift TEXT DEFAULT 'Morning (08:00 AM - 04:00 PM)',
             salary REAL DEFAULT 0.00,
             status TEXT DEFAULT 'Active',
             permissions TEXT NOT NULL,
@@ -388,32 +561,37 @@ function ensureUsersAndHR(PDO $db): void {
     $staff = [
         [
             'admin', $defaultHash, 'System Administrator', 'Admin', 'Administration',
-            'admin@sehat.hospital', '+1-555-0100', 'Day (09:00 - 17:00)', 8500.00, 'Active',
+            'admin@sehat.hospital', '+1-555-0100', 'Day (09:00 AM - 05:00 PM)', 8500.00, 'Active',
             json_encode(['reception', 'doctor', 'admission', 'lab', 'hr', 'billing', 'admin', 'queue_display']), null
         ],
         [
             'reception', $defaultHash, 'Aisha Raza', 'Receptionist', 'Front Desk & OPD',
-            'reception@sehat.hospital', '+1-555-0101', 'Morning (08:00 - 16:00)', 3200.00, 'Active',
+            'reception@sehat.hospital', '+1-555-0101', 'Morning (08:00 AM - 04:00 PM)', 3200.00, 'Active',
             json_encode(['reception', 'admission', 'queue_display']), null
         ],
         [
+            'amir', $defaultHash, 'Amir Ali', 'Receptionist', 'Front Desk & OPD',
+            'amir@sehat.hospital', '+1-555-0106', 'Evening (04:00 PM - 12:00 AM)', 3200.00, 'Active',
+            json_encode(['reception', 'admission', 'billing', 'queue_display']), null
+        ],
+        [
             'dr_jenkins', $defaultHash, 'Dr. Sarah Jenkins', 'Doctor', 'Cardiology & Internal Medicine',
-            's.jenkins@sehat.hospital', '+1-555-0102', 'Morning (08:00 - 16:00)', 14000.00, 'Active',
+            's.jenkins@sehat.hospital', '+1-555-0102', 'Morning (08:00 AM - 04:00 PM)', 14000.00, 'Active',
             json_encode(['doctor', 'admission', 'lab']), 1
         ],
         [
             'lab_tech', $defaultHash, 'Bilal Tariq', 'Lab Tech', 'Pathology & Diagnostics',
-            'lab@sehat.hospital', '+1-555-0103', 'Morning (08:00 - 16:00)', 4100.00, 'Active',
+            'lab@sehat.hospital', '+1-555-0103', 'Morning (08:00 AM - 04:00 PM)', 4100.00, 'Active',
             json_encode(['lab']), null
         ],
         [
             'hr_manager', $defaultHash, 'Sanaullah Khan', 'HR', 'Human Resources',
-            'hr@sehat.hospital', '+1-555-0104', 'Day (09:00 - 17:00)', 5200.00, 'Active',
+            'hr@sehat.hospital', '+1-555-0104', 'Day (09:00 AM - 05:00 PM)', 5200.00, 'Active',
             json_encode(['hr']), null
         ],
         [
             'billing', $defaultHash, 'Omar Farooq', 'Billing', 'Finance & Cashier',
-            'billing@sehat.hospital', '+1-555-0105', 'Morning (08:00 - 16:00)', 3900.00, 'Active',
+            'billing@sehat.hospital', '+1-555-0105', 'Morning (08:00 AM - 04:00 PM)', 3900.00, 'Active',
             json_encode(['billing', 'reception']), null
         ],
     ];

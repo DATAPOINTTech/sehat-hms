@@ -91,11 +91,26 @@ function handleBillingRoutes(PDO $db, string $method, array $uriParts, ?string $
             $invoiceId = (int)($data['invoice_id'] ?? 0);
             $paymentAmount = (float)($data['amount'] ?? 0.0);
             $paymentMethod = trim($data['payment_method'] ?? 'Cash');
+            $shiftSessionId = !empty($data['shift_session_id']) ? (int)$data['shift_session_id'] : null;
+            $collectedBy = !empty($data['collected_by']) ? (int)$data['collected_by'] : null;
 
             if (!$invoiceId || $paymentAmount <= 0) {
                 http_response_code(400);
                 echo json_encode(['error' => 'invoice_id and positive payment amount are required']);
                 return;
+            }
+
+            $openShift = function_exists('requireActiveOpenShift')
+                ? requireActiveOpenShift($db, $shiftSessionId, $collectedBy)
+                : null;
+            if (!$openShift) {
+                http_response_code(403);
+                echo json_encode(['error' => 'Active shift required: Please start your shift and open the cash drawer before collecting payments.']);
+                return;
+            }
+            $shiftSessionId = (int)$openShift['id'];
+            if (!$collectedBy) {
+                $collectedBy = (int)$openShift['user_id'];
             }
 
             $stmt = $db->prepare("SELECT * FROM invoices WHERE id = ?");
@@ -118,17 +133,120 @@ function handleBillingRoutes(PDO $db, string $method, array $uriParts, ?string $
 
             $uStmt = $db->prepare("
                 UPDATE invoices
-                SET paid_amount = ?, payment_status = ?, payment_method = ?
+                SET paid_amount = ?, payment_status = ?, payment_method = ?,
+                    shift_session_id = COALESCE(?, shift_session_id),
+                    collected_by = COALESCE(?, collected_by)
                 WHERE id = ?
             ");
-            $uStmt->execute([$newPaid, $newStatus, $paymentMethod, $invoiceId]);
+            $uStmt->execute([$newPaid, $newStatus, $paymentMethod, $shiftSessionId, $collectedBy, $invoiceId]);
+
+            if (function_exists('recordCashLedgerEntry')) {
+                recordCashLedgerEntry(
+                    $db,
+                    $shiftSessionId,
+                    $collectedBy,
+                    (int)$invoice['patient_id'],
+                    $invoiceId,
+                    'Payment',
+                    'IN',
+                    $paymentAmount,
+                    $paymentMethod,
+                    "Payment received for {$invoice['invoice_no']}",
+                    $invoice['invoice_no']
+                );
+            }
 
             echo json_encode([
                 'success' => true,
-                'message' => "Payment of \${$paymentAmount} recorded. Status is now {$newStatus}.",
+                'message' => "Payment of Rs. " . number_format($paymentAmount, 0) . " recorded. Status is now {$newStatus}.",
                 'invoice_id' => $invoiceId,
                 'paid_amount' => $newPaid,
                 'payment_status' => $newStatus
+            ]);
+            return;
+        }
+
+        // Record Advance Payment: POST /api/billing/advance
+        if ($sub === 'advance') {
+            $patientId = (int)($data['patient_id'] ?? 0);
+            $amount = (float)($data['amount'] ?? 0.0);
+            $paymentMethod = trim($data['payment_method'] ?? 'Cash');
+            $notes = trim($data['notes'] ?? 'Patient Advance Deposit');
+            $shiftSessionId = !empty($data['shift_session_id']) ? (int)$data['shift_session_id'] : null;
+            $collectedBy = !empty($data['collected_by']) ? (int)$data['collected_by'] : null;
+
+            if (!$patientId || $amount <= 0) {
+                http_response_code(400);
+                echo json_encode(['error' => 'patient_id and positive advance amount are required']);
+                return;
+            }
+
+            $openShift = function_exists('requireActiveOpenShift')
+                ? requireActiveOpenShift($db, $shiftSessionId, $collectedBy)
+                : null;
+            if (!$openShift) {
+                http_response_code(403);
+                echo json_encode(['error' => 'Active shift required: Please start your shift and open the cash drawer before collecting advances.']);
+                return;
+            }
+            $shiftSessionId = (int)$openShift['id'];
+            if (!$collectedBy) {
+                $collectedBy = (int)$openShift['user_id'];
+            }
+
+            $pStmt = $db->prepare("SELECT id, mr_no, ipd_no, name, surname FROM patients WHERE id = ?");
+            $pStmt->execute([$patientId]);
+            $pat = $pStmt->fetch();
+            if (!$pat) {
+                http_response_code(404);
+                echo json_encode(['error' => 'Patient not found']);
+                return;
+            }
+
+            $year = date('Y');
+            $advNo = sprintf("ADV-%s-%04d", $year, rand(1000, 9999));
+
+            $invStmt = $db->prepare("
+                INSERT INTO invoices (
+                    invoice_no, patient_id, subtotal, discount, tax, total_amount,
+                    paid_amount, payment_status, payment_method, notes, shift_session_id, collected_by
+                ) VALUES (?, ?, ?, 0, 0, ?, ?, 'Paid', ?, ?, ?, ?)
+            ");
+            $invStmt->execute([
+                $advNo, $patientId, $amount, $amount, $amount,
+                $paymentMethod, $notes, $shiftSessionId, $collectedBy
+            ]);
+            $invId = (int)$db->lastInsertId();
+
+            $db->prepare("
+                INSERT INTO invoice_items (invoice_id, item_type, item_description, unit_price, quantity, total_price)
+                VALUES (?, 'Other', ?, ?, 1, ?)
+            ")->execute([$invId, "Advance Deposit ({$notes})", $amount, $amount]);
+
+            if (function_exists('recordCashLedgerEntry')) {
+                $patLabel = trim("{$pat['name']} {$pat['surname']}");
+                $patRef = !empty($pat['ipd_no']) ? $pat['ipd_no'] : $pat['mr_no'];
+                recordCashLedgerEntry(
+                    $db,
+                    $shiftSessionId,
+                    $collectedBy,
+                    $patientId,
+                    $invId,
+                    'Advance',
+                    'IN',
+                    $amount,
+                    $paymentMethod,
+                    "Advance payment — {$patLabel} ({$patRef})",
+                    $advNo
+                );
+            }
+
+            http_response_code(201);
+            echo json_encode([
+                'success' => true,
+                'message' => "Advance of Rs. " . number_format($amount, 0) . " recorded ({$advNo}).",
+                'invoice_no' => $advNo,
+                'invoice_id' => $invId,
             ]);
             return;
         }
@@ -205,7 +323,7 @@ function handleBillingRoutes(PDO $db, string $method, array $uriParts, ?string $
 
             echo json_encode([
                 'success' => true,
-                'message' => "Invoice {$invoice['invoice_no']} corrected. New Total: \$" . number_format($newTotal, 2),
+                'message' => "Invoice {$invoice['invoice_no']} corrected. New Total: Rs. " . number_format($newTotal, 0),
                 'invoice_id' => $invoiceId,
                 'subtotal' => $newSubtotal,
                 'total_amount' => $newTotal,
