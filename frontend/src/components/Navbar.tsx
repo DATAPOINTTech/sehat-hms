@@ -247,7 +247,7 @@ export default function Navbar({ onRefresh }: NavbarProps) {
             <div className="p-6 max-h-[80vh] overflow-y-auto">
               {checkingShift ? (
                 <div className="py-10 text-center text-xs text-slate-400">Checking active shift session...</div>
-              ) : !activeShift ? (
+              ) : !activeShift && user?.role !== 'Admin' ? (
                 <div className="text-center py-6 space-y-4">
                   <div className="w-14 h-14 rounded-2xl bg-amber-100 dark:bg-amber-950/60 text-amber-600 mx-auto flex items-center justify-center font-black text-xl">
                     !

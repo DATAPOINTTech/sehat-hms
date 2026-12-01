@@ -164,6 +164,26 @@ export async function deleteShiftSchedule(id: number): Promise<{ success: boolea
   });
 }
 
+export async function getShiftTransactions(shiftId: number): Promise<{
+  success: boolean;
+  shift: ShiftSession;
+  transactions: CashLedgerEntry[];
+}> {
+  return fetchJson(`/shifts/transactions?shift_id=${shiftId}`);
+}
+
+export async function resolveShiftAudit(data: {
+  shift_id: number;
+  audit_action: string;
+  audit_notes: string;
+  reviewed_by_name?: string;
+}): Promise<{ success: boolean; message: string }> {
+  return fetchJson('/shifts/resolve', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+}
+
 export async function startShiftSession(data: {
   user_id: number;
   shift_type: string;

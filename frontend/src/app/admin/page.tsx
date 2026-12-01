@@ -4,16 +4,17 @@
 import React, { useState, useEffect } from 'react';
 import {
   ShieldCheck, UserPlus, CheckCircle2, Save, RefreshCw,
-  Stethoscope, Receipt, Wrench, Users, Plus, Clock, AlertTriangle, Trash2
+  Stethoscope, Receipt, Wrench, Users, Plus, Clock, AlertTriangle, Trash2, Wallet
 } from 'lucide-react';
 import PermissionGuard from '@/components/PermissionGuard';
 import BillingCorrectionModal from '@/components/BillingCorrectionModal';
 import {
   getAdminUsers, createAdminUser, updateUserPermissions,
   getDoctors, addDoctor, updateDoctor, getBillingOverview, getAllShifts,
-  getShiftSchedules, saveShiftSchedule, deleteShiftSchedule
+  getShiftSchedules, saveShiftSchedule, deleteShiftSchedule,
+  getShiftTransactions, resolveShiftAudit
 } from '@/lib/api';
-import { StaffUser, PermissionKey, Doctor, Invoice, ShiftSession, ShiftSchedule } from '@/lib/types';
+import { StaffUser, PermissionKey, Doctor, Invoice, ShiftSession, ShiftSchedule, CashLedgerEntry } from '@/lib/types';
 import { useAuth } from '@/context/AuthContext';
 
 const HOURS_12 = ['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12'];
@@ -49,6 +50,17 @@ export default function AdminAccessPage() {
     end_time: '05:00 PM',
   });
   const [shiftStats, setShiftStats] = useState({ total_shifts: 0, flagged_shifts: 0, overtime_shifts: 0, total_shortage: 0 });
+
+  // Shift Audit Ledger & Resolve Modals
+  const [inspectingShift, setInspectingShift] = useState<ShiftSession | null>(null);
+  const [inspectTx, setInspectTx] = useState<CashLedgerEntry[]>([]);
+  const [loadingInspect, setLoadingInspect] = useState(false);
+  const [resolvingShift, setResolvingShift] = useState<ShiftSession | null>(null);
+  const [resolveForm, setResolveForm] = useState({
+    audit_action: 'Recovered in Cash',
+    audit_notes: '',
+  });
+  const [savingResolve, setSavingResolve] = useState(false);
   const [loading, setLoading] = useState(true);
   const [savingUserId, setSavingUserId] = useState<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -151,6 +163,53 @@ export default function AdminAccessPage() {
       fetchAllAdminData();
     } catch (e: any) {
       alert(e.message || 'Failed to delete schedule');
+    }
+  };
+
+  const openInspectShift = async (shift: ShiftSession) => {
+    setInspectingShift(shift);
+    setInspectTx([]);
+    setLoadingInspect(true);
+    try {
+      const res = await getShiftTransactions(shift.id);
+      setInspectingShift(res.shift);
+      setInspectTx(res.transactions || []);
+    } catch (e: any) {
+      alert(e.message || 'Failed to load shift transactions');
+    } finally {
+      setLoadingInspect(false);
+    }
+  };
+
+  const openResolveModal = (shift: ShiftSession) => {
+    const closeDiff = shift.discrepancy !== null && shift.discrepancy !== undefined ? Number(shift.discrepancy) : 0;
+    const handoverDiff = shift.handover_status === 'Flagged' ? Number(shift.handover_variance ?? 0) : 0;
+    const effectiveDiff = shift.status === 'Flagged' ? closeDiff : handoverDiff;
+    setResolvingShift(shift);
+    setResolveForm({
+      audit_action: effectiveDiff < 0 ? 'Recovered in Cash' : 'Deposited to Hospital Safe',
+      audit_notes: '',
+    });
+  };
+
+  const handleResolveSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resolvingShift) return;
+    setSavingResolve(true);
+    try {
+      const res = await resolveShiftAudit({
+        shift_id: resolvingShift.id,
+        audit_action: resolveForm.audit_action,
+        audit_notes: resolveForm.audit_notes,
+        reviewed_by_name: currentUser?.full_name || 'System Administrator',
+      });
+      setResolvingShift(null);
+      showToast(res.message);
+      fetchAllAdminData();
+    } catch (e: any) {
+      alert(e.message || 'Failed to resolve shift discrepancy');
+    } finally {
+      setSavingResolve(false);
     }
   };
 
@@ -775,14 +834,19 @@ export default function AdminAccessPage() {
                       <th className="px-4 py-3">Expected</th>
                       <th className="px-4 py-3">Actual</th>
                       <th className="px-4 py-3">Short / Excess</th>
-                      <th className="px-4 py-3">Handover / Notes</th>
+                      <th className="px-4 py-3">Handover / Audit Notes</th>
+                      <th className="px-4 py-3 text-right">Audit Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                     {shifts.map((s) => {
                       const diff = s.discrepancy !== null && s.discrepancy !== undefined ? Number(s.discrepancy) : null;
+                      const hVar = s.handover_variance !== null && s.handover_variance !== undefined ? Number(s.handover_variance) : 0;
+                      const hasHandoverIssue = Math.abs(hVar) > 0.5 && (s.handover_status === 'Flagged' || s.handover_status === 'Resolved');
+                      const isRowFlagged = s.status === 'Flagged' || s.handover_status === 'Flagged';
+                      const isRowResolved = !isRowFlagged && (s.status === 'Resolved' || s.handover_status === 'Resolved');
                       return (
-                        <tr key={s.id} className={s.status === 'Flagged' ? 'bg-red-50/50 dark:bg-red-950/20' : ''}>
+                        <tr key={s.id} className={isRowFlagged ? 'bg-red-50/50 dark:bg-red-950/20' : isRowResolved ? 'bg-emerald-50/30 dark:bg-emerald-950/10' : ''}>
                           <td className="px-4 py-3">
                             <p className="font-bold text-slate-900 dark:text-white">{s.full_name}</p>
                             <p className="text-[11px] text-slate-400">@{s.username} • {s.started_at}</p>
@@ -796,7 +860,14 @@ export default function AdminAccessPage() {
                             )}
                             {s.overtime_reason && <p className="text-[11px] text-slate-500 mt-0.5">{s.overtime_reason}</p>}
                           </td>
-                          <td className="px-4 py-3 font-mono">Rs. {Number(s.opening_cash).toLocaleString()}</td>
+                          <td className="px-4 py-3 font-mono">
+                            Rs. {Number(s.opening_cash).toLocaleString()}
+                            {hasHandoverIssue && s.previous_closing_cash !== null && s.previous_closing_cash !== undefined && (
+                              <span className="block text-[10px] text-slate-400">
+                                Prev: Rs. {Number(s.previous_closing_cash).toLocaleString()}
+                              </span>
+                            )}
+                          </td>
                           <td className="px-4 py-3 font-mono text-emerald-600">+Rs. {Number(s.cash_in || 0).toLocaleString()}</td>
                           <td className="px-4 py-3 font-mono font-bold">Rs. {Number(s.expected_cash).toLocaleString()}</td>
                           <td className="px-4 py-3 font-mono font-bold">
@@ -804,23 +875,65 @@ export default function AdminAccessPage() {
                               ? `Rs. ${Number(s.actual_cash).toLocaleString()}`
                               : <span className="text-blue-600">Open</span>}
                           </td>
-                          <td className="px-4 py-3 font-mono font-bold">
+                          <td className="px-4 py-3 font-mono font-bold space-y-1">
+                            {hasHandoverIssue && (
+                              <div className={s.handover_status === 'Resolved' ? 'text-slate-500 line-through' : hVar < 0 ? 'text-red-600' : 'text-amber-600'}>
+                                <span className="inline-flex items-center gap-1">
+                                  <AlertTriangle className="w-3.5 h-3.5" />
+                                  {hVar < 0
+                                    ? `Handover Shortage Rs. ${Math.abs(hVar).toLocaleString()}`
+                                    : `Handover +Rs. ${hVar.toLocaleString()} Excess`}
+                                </span>
+                              </div>
+                            )}
                             {diff === null ? (
-                              <span className="text-slate-400">—</span>
+                              !hasHandoverIssue && <span className="text-slate-400">—</span>
                             ) : diff < 0 ? (
-                              <span className="inline-flex items-center gap-1 text-red-600">
+                              <div className={`inline-flex items-center gap-1 ${s.status === 'Resolved' ? 'text-slate-500 line-through' : 'text-red-600'}`}>
                                 <AlertTriangle className="w-3.5 h-3.5" />
                                 Shortage Rs. {Math.abs(diff).toLocaleString()}
-                              </span>
+                              </div>
                             ) : diff > 0 ? (
-                              <span className="text-amber-600">+Rs. {diff.toLocaleString()} Excess</span>
+                              <div className={s.status === 'Resolved' ? 'text-slate-500 line-through' : 'text-amber-600'}>
+                                +Rs. {diff.toLocaleString()} Excess
+                              </div>
                             ) : (
-                              <span className="text-emerald-600">Balanced</span>
+                              !hasHandoverIssue && <span className="text-emerald-600">Balanced</span>
+                            )}
+                            {isRowResolved && s.audit_action && (
+                              <span className="block text-[10px] font-sans text-emerald-700 dark:text-emerald-400">
+                                ✓ Resolved: {s.audit_action}
+                              </span>
                             )}
                           </td>
                           <td className="px-4 py-3 text-[11px] text-slate-500">
                             {s.handover_to_name && <p>To: <strong>{s.handover_to_name}</strong></p>}
                             {s.closing_notes && <p>{s.closing_notes}</p>}
+                            {s.audit_notes && (
+                              <p className="text-emerald-700 dark:text-emerald-400 mt-0.5">
+                                <strong>Audit ({s.reviewed_by_name}):</strong> {s.audit_notes}
+                              </p>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-right whitespace-nowrap space-x-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openInspectShift(s)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition"
+                            >
+                              <Wallet className="w-3 h-3" />
+                              Ledger
+                            </button>
+                            {isRowFlagged && (
+                              <button
+                                type="button"
+                                onClick={() => openResolveModal(s)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold bg-rose-600 hover:bg-rose-700 text-white rounded-lg shadow-sm transition"
+                              >
+                                <CheckCircle2 className="w-3 h-3" />
+                                Resolve
+                              </button>
+                            )}
                           </td>
                         </tr>
                       );
@@ -828,6 +941,151 @@ export default function AdminAccessPage() {
                   </tbody>
                 </table>
               )}
+            </div>
+          </div>
+        )}
+
+        {/* Shift Ledger Inspection Modal */}
+        {inspectingShift && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+            <div className="w-full max-w-2xl bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 p-6 space-y-4 max-h-[85vh] flex flex-col">
+              <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+                <div>
+                  <h3 className="font-bold text-base text-slate-900 dark:text-white">
+                    Shift #{inspectingShift.id} Transactions — {inspectingShift.full_name} ({inspectingShift.shift_type})
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Opening: Rs. {Number(inspectingShift.opening_cash).toLocaleString()} • Expected: Rs. {Number(inspectingShift.expected_cash).toLocaleString()}
+                    {inspectingShift.actual_cash !== null && inspectingShift.actual_cash !== undefined
+                      ? ` • Actual Counted: Rs. ${Number(inspectingShift.actual_cash).toLocaleString()}`
+                      : ''}
+                  </p>
+                </div>
+                <button onClick={() => setInspectingShift(null)} className="text-slate-400 hover:text-slate-600">✕</button>
+              </div>
+
+              <div className="overflow-y-auto flex-1 divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                {loadingInspect ? (
+                  <p className="py-10 text-center text-slate-400">Loading shift cash ledger...</p>
+                ) : inspectTx.length === 0 ? (
+                  <p className="py-10 text-center text-slate-400">No cash transactions were recorded in this shift.</p>
+                ) : (
+                  inspectTx.map((tx) => (
+                    <div key={tx.id} className="py-2.5 flex items-center justify-between gap-3">
+                      <div>
+                        <p className="font-bold text-slate-900 dark:text-white">{tx.description}</p>
+                        <p className="text-[11px] text-slate-400">
+                          {tx.entry_type} • {tx.payment_method} {tx.reference_no ? `• Ref: ${tx.reference_no}` : ''} • {tx.created_at}
+                        </p>
+                      </div>
+                      <span className={`font-mono font-bold ${tx.direction === 'IN' ? 'text-emerald-600' : 'text-red-600'}`}>
+                        {tx.direction === 'IN' ? '+' : '-'}Rs. {Number(tx.amount).toLocaleString()}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Admin Audit Resolve Modal */}
+        {resolvingShift && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+            <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 p-6 space-y-4">
+              <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+                <h3 className="font-bold text-base text-slate-900 dark:text-white">
+                  Resolve Flagged Shift #{resolvingShift.id}
+                </h3>
+                <button onClick={() => setResolvingShift(null)} className="text-slate-400 hover:text-slate-600">✕</button>
+              </div>
+
+              {(() => {
+                const effDiff =
+                  resolvingShift.status === 'Flagged'
+                    ? Number(resolvingShift.discrepancy ?? 0)
+                    : Number(resolvingShift.handover_variance ?? 0);
+                const isHandover = resolvingShift.status !== 'Flagged' && resolvingShift.handover_status === 'Flagged';
+                return (
+                  <>
+                    <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 text-xs space-y-1">
+                      <p><strong>Staff:</strong> {resolvingShift.full_name} ({resolvingShift.shift_type})</p>
+                      {isHandover ? (
+                        <p>
+                          <strong>Previous Shift Closed:</strong> Rs. {Number(resolvingShift.previous_closing_cash ?? 0).toLocaleString()} •{' '}
+                          <strong>Opened With:</strong> Rs. {Number(resolvingShift.opening_cash).toLocaleString()}
+                        </p>
+                      ) : (
+                        <p>
+                          <strong>Expected:</strong> Rs. {Number(resolvingShift.expected_cash).toLocaleString()} •{' '}
+                          <strong>Actual:</strong> Rs. {Number(resolvingShift.actual_cash ?? 0).toLocaleString()}
+                        </p>
+                      )}
+                      <p className="font-bold text-rose-700 dark:text-rose-300">
+                        {isHandover ? 'Handover Discrepancy: ' : 'Closing Discrepancy: '}
+                        {effDiff < 0
+                          ? `Shortage Rs. ${Math.abs(effDiff).toLocaleString()}`
+                          : `+Rs. ${effDiff.toLocaleString()} Excess`}
+                      </p>
+                    </div>
+
+                    <form onSubmit={handleResolveSubmit} className="space-y-3.5 text-xs">
+                      <div>
+                        <label className="font-bold text-slate-700 dark:text-slate-300">Audit Resolution Action *</label>
+                        <select
+                          value={resolveForm.audit_action}
+                          onChange={(e) => setResolveForm({ ...resolveForm, audit_action: e.target.value })}
+                          className="w-full mt-1 px-3 py-2 text-sm border rounded-xl dark:bg-slate-800 dark:border-slate-700"
+                        >
+                          {effDiff < 0 ? (
+                            <>
+                              <option value="Recovered in Cash">Recovered in Cash (Staff Returned)</option>
+                              <option value="Salary Deduction / Staff Liability">Salary Deduction / Staff Liability</option>
+                              <option value="Entry / Counting Mistake Adjusted">Entry / Counting Mistake Adjusted</option>
+                              <option value="Approved Write-Off">Approved Management Write-Off</option>
+                            </>
+                          ) : (
+                            <>
+                              <option value="Deposited to Hospital Safe">Deposited to Hospital Safe</option>
+                              <option value="Unrecorded Receipt Entered">Unrecorded Patient Receipt Entered</option>
+                              <option value="Entry / Counting Mistake Adjusted">Entry / Counting Mistake Adjusted</option>
+                            </>
+                          )}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="font-bold text-slate-700 dark:text-slate-300">Admin Investigation Notes *</label>
+                        <textarea
+                          rows={3}
+                          required
+                          value={resolveForm.audit_notes}
+                          onChange={(e) => setResolveForm({ ...resolveForm, audit_notes: e.target.value })}
+                          placeholder="Document how the discrepancy was verified, recovered, or deducted..."
+                          className="w-full mt-1 px-3 py-2 text-sm border rounded-xl dark:bg-slate-800 dark:border-slate-700"
+                        />
+                      </div>
+
+                      <div className="flex justify-end gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setResolvingShift(null)}
+                          className="px-4 py-2 font-semibold text-slate-500"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={savingResolve}
+                          className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow transition"
+                        >
+                          {savingResolve ? 'Saving...' : 'Mark Reviewed & Resolved'}
+                        </button>
+                      </div>
+                    </form>
+                  </>
+                );
+              })()}
             </div>
           </div>
         )}

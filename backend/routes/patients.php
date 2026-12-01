@@ -264,18 +264,21 @@ function handlePatientsRoutes(PDO $db, string $method, array $uriParts, ?string 
             return;
         }
 
-        // Enforce Active Shift for transparency & cash drawer accountability
+        // Enforce Active Shift for receptionists; Admin supervisors may register without opening a shift
+        $isAdmin = function_exists('isAdminUser') && isAdminUser($db, $collectedBy);
         $openShift = function_exists('requireActiveOpenShift')
             ? requireActiveOpenShift($db, $shiftSessionId, $collectedBy)
             : null;
-        if (!$openShift) {
+        if (!$openShift && !$isAdmin) {
             http_response_code(403);
             echo json_encode(['error' => 'Active shift required: Please start your shift and open the cash drawer before registering a patient.']);
             return;
         }
-        $shiftSessionId = (int)$openShift['id'];
-        if (!$collectedBy) {
-            $collectedBy = (int)$openShift['user_id'];
+        if ($openShift) {
+            $shiftSessionId = (int)$openShift['id'];
+            if (!$collectedBy) {
+                $collectedBy = (int)$openShift['user_id'];
+            }
         }
 
         // Sequential MR No generator: MR-YYYY-XXXX

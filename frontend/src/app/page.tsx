@@ -109,10 +109,13 @@ export default function ReceptionDeskPage() {
   const [walkinDoctorId, setWalkinDoctorId] = useState<number>(1);
   const [autoShiftAlert, setAutoShiftAlert] = useState<string | null>(null);
 
+  const isAdmin = user?.role === 'Admin';
+
   const loadShiftState = useCallback(async () => {
     if (!user?.id) return;
     try {
-      const res = await getActiveShift(user.id);
+      // Admin monitors the live counter shift (if any receptionist is open); regular staff load their own shift
+      const res = await getActiveShift(isAdmin ? undefined : user.id);
       setActiveShift(res.active_shift);
       setShiftTx(res.transactions || []);
       setLastClosedShift(res.last_closed_shift || null);
@@ -125,7 +128,7 @@ export default function ReceptionDeskPage() {
     } catch (e) {
       console.error('Shift load error:', e);
     }
-  }, [user?.id]);
+  }, [user?.id, isAdmin]);
 
   const loadPatients = useCallback(async () => {
     try {
@@ -279,7 +282,7 @@ export default function ReceptionDeskPage() {
 
   const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeShift) {
+    if (!activeShift && !isAdmin) {
       alert('Active shift required: Please start your shift and open the cash drawer first.');
       setIsRegisterOpen(false);
       setIsStartShiftOpen(true);
@@ -354,7 +357,7 @@ export default function ReceptionDeskPage() {
   const handleAdvanceSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!advancePatient) return;
-    if (!activeShift) {
+    if (!activeShift && !isAdmin) {
       alert('Active shift required: Please start your shift and open the cash drawer first.');
       setAdvancePatient(null);
       setIsStartShiftOpen(true);
@@ -433,7 +436,68 @@ export default function ReceptionDeskPage() {
     <PermissionGuard permission="reception">
       <div className="space-y-5">
         {/* Shift Cash Drawer Control Bar (Anti-Theft Accountability) */}
-        {activeShift ? (
+        {isAdmin ? (
+          <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-indigo-950 via-slate-900 to-blue-950 text-white shadow-lg border border-indigo-800/50">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="px-2.5 py-0.5 rounded-full bg-indigo-500/25 text-indigo-200 border border-indigo-400/30 text-[11px] font-bold">
+                    Admin Supervisor Mode
+                  </span>
+                  {activeShift ? (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 text-[11px] font-bold">
+                      <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                      Active Counter Shift: {activeShift.full_name} ({activeShift.shift_type})
+                    </span>
+                  ) : (
+                    <span className="px-2.5 py-0.5 rounded-full bg-slate-700/70 text-slate-300 text-[11px] font-semibold">
+                      No receptionist currently on active shift
+                    </span>
+                  )}
+                </div>
+                {activeShift ? (
+                  <div className="flex flex-wrap items-center gap-4 pt-1 text-xs">
+                    <div>
+                      <span className="text-indigo-300">Opening Float:</span>{' '}
+                      <strong className="font-mono">Rs. {Number(activeShift.opening_cash).toLocaleString()}</strong>
+                    </div>
+                    <div>
+                      <span className="text-indigo-300">Cash Collected:</span>{' '}
+                      <strong className="font-mono text-emerald-300">+Rs. {Number(activeShift.cash_in || 0).toLocaleString()}</strong>
+                    </div>
+                    <div>
+                      <span className="text-indigo-300">Counter Drawer Expected:</span>{' '}
+                      <strong className="font-mono text-base text-white">Rs. {expectedCash.toLocaleString()}</strong>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-300 pt-1">
+                    You are signed in as <strong>System Administrator</strong>. Receptionists must start a shift on their own account before registering patients.
+                  </p>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  onClick={() => setIsRegisterOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-xl shadow transition"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  + Register Patient
+                </button>
+                {activeShift && (
+                  <button
+                    onClick={() => setIsLedgerOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 bg-white/10 hover:bg-white/20 text-white text-xs font-semibold rounded-xl transition"
+                  >
+                    <Wallet className="w-3.5 h-3.5" />
+                    Counter Ledger ({shiftTx.length})
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        ) : activeShift ? (
           <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-slate-900 via-blue-950 to-indigo-950 text-white shadow-lg border border-blue-800/40">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
               <div className="space-y-1">
@@ -721,15 +785,15 @@ export default function ReceptionDeskPage() {
                         <td className="px-4 py-3 text-right whitespace-nowrap space-x-1.5">
                           <button
                             onClick={() => {
-                              if (!activeShift) {
+                              if (!activeShift && !isAdmin) {
                                 setIsStartShiftOpen(true);
                                 return;
                               }
                               setAdvancePatient(p);
                             }}
-                            title={activeShift ? 'Record Advance Payment' : 'Start your shift first to record advance'}
+                            title={activeShift || isAdmin ? 'Record Advance Payment' : 'Start your shift first to record advance'}
                             className={`px-2 py-1 text-[11px] font-bold border rounded-lg transition ${
-                              activeShift
+                              activeShift || isAdmin
                                 ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100'
                                 : 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 cursor-not-allowed'
                             }`}
@@ -926,6 +990,14 @@ export default function ReceptionDeskPage() {
 
                 <div>
                   <label className="font-semibold text-slate-700 dark:text-slate-300">Opening Cash in Drawer (Rs.) *</label>
+                  {lastClosedShift && lastClosedShift.actual_cash !== null && (
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Previous shift ({lastClosedShift.full_name}) closed with{' '}
+                      <strong className="font-mono text-slate-700 dark:text-slate-200">
+                        Rs. {Number(lastClosedShift.actual_cash).toLocaleString()}
+                      </strong>
+                    </p>
+                  )}
                   <input
                     type="number"
                     min="0"
@@ -934,6 +1006,19 @@ export default function ReceptionDeskPage() {
                     onChange={(e) => setStartShiftForm({ ...startShiftForm, opening_cash: e.target.value })}
                     className="w-full mt-1 px-3 py-2 text-sm border rounded-xl dark:bg-slate-800 dark:border-slate-700 font-mono font-bold"
                   />
+                  {lastClosedShift && lastClosedShift.actual_cash !== null && (() => {
+                    const prevCash = Number(lastClosedShift.actual_cash);
+                    const openNum = parseFloat(startShiftForm.opening_cash);
+                    const diff = !isNaN(openNum) ? openNum - prevCash : 0;
+                    if (Math.abs(diff) <= 0.5) return null;
+                    return (
+                      <p className={`mt-1.5 text-[11px] font-bold ${diff < 0 ? 'text-red-600' : 'text-amber-600'}`}>
+                        {diff < 0
+                          ? `⚠ Handover Shortage of Rs. ${Math.abs(diff).toLocaleString()} vs previous closing (Rs. ${prevCash.toLocaleString()}) — will be flagged for Admin Audit!`
+                          : `⚠ Handover Excess of Rs. ${diff.toLocaleString()} vs previous closing (Rs. ${prevCash.toLocaleString()}) — will be flagged for Admin Audit.`}
+                      </p>
+                    );
+                  })()}
                 </div>
 
                 <label className="flex items-center gap-2 cursor-pointer pt-1">

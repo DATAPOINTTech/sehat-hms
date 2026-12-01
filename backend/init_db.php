@@ -388,10 +388,35 @@ function ensurePhase1Schema(PDO $db): void {
     addColumnIfMissing($db, 'patients', 'current_room_no', "TEXT DEFAULT ''");
     addColumnIfMissing($db, 'patients', 'patient_status', "TEXT DEFAULT 'Registered'");
 
-    // 2. Invoice & Admission shift/temp-doctor linkage
+    // 2. Invoice & Admission & Shift Audit linkage
     addColumnIfMissing($db, 'invoices', 'shift_session_id', 'INTEGER');
     addColumnIfMissing($db, 'invoices', 'collected_by', 'INTEGER');
     addColumnIfMissing($db, 'admissions', 'temp_consultant_name', "TEXT DEFAULT ''");
+    addColumnIfMissing($db, 'shift_sessions', 'audit_action', "TEXT DEFAULT ''");
+    addColumnIfMissing($db, 'shift_sessions', 'audit_notes', "TEXT DEFAULT ''");
+    addColumnIfMissing($db, 'shift_sessions', 'reviewed_by_name', "TEXT DEFAULT ''");
+    addColumnIfMissing($db, 'shift_sessions', 'reviewed_at', 'TEXT');
+    addColumnIfMissing($db, 'shift_sessions', 'previous_shift_id', 'INTEGER');
+    addColumnIfMissing($db, 'shift_sessions', 'previous_closing_cash', 'REAL');
+    addColumnIfMissing($db, 'shift_sessions', 'handover_variance', 'REAL DEFAULT 0');
+    addColumnIfMissing($db, 'shift_sessions', 'handover_status', "TEXT DEFAULT 'Matched'");
+
+    // Backfill handover variance on any currently Open shift that hasn't been linked yet
+    $openUnlinked = $db->query("SELECT id, opening_cash FROM shift_sessions WHERE status = 'Open' AND previous_shift_id IS NULL")->fetchAll();
+    foreach ($openUnlinked as $os) {
+        $prevStmt = $db->prepare("SELECT id, actual_cash FROM shift_sessions WHERE id < ? AND status != 'Open' ORDER BY id DESC LIMIT 1");
+        $prevStmt->execute([(int)$os['id']]);
+        $prev = $prevStmt->fetch();
+        if ($prev && $prev['actual_cash'] !== null) {
+            $variance = (float)$os['opening_cash'] - (float)$prev['actual_cash'];
+            $hStatus = (abs($variance) > 0.5) ? 'Flagged' : 'Matched';
+            $db->prepare("
+                UPDATE shift_sessions
+                SET previous_shift_id = ?, previous_closing_cash = ?, handover_variance = ?, handover_status = ?
+                WHERE id = ?
+            ")->execute([(int)$prev['id'], (float)$prev['actual_cash'], $variance, $hStatus, (int)$os['id']]);
+        }
+    }
 
     // 3. Approved Hospital Panels
     $db->exec("

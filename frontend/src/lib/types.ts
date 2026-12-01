@@ -65,13 +65,21 @@ export interface ShiftSession {
   discrepancy?: number | null;
   handover_to_name?: string;
   closing_notes?: string;
-  status: 'Open' | 'Closed' | 'Flagged';
+  status: 'Open' | 'Closed' | 'Flagged' | 'Resolved';
   started_at: string;
   ended_at?: string | null;
   cash_in?: number;
   advances_cash?: number;
   cash_out?: number;
   non_cash_in?: number;
+  audit_action?: string;
+  audit_notes?: string;
+  reviewed_by_name?: string;
+  reviewed_at?: string | null;
+  previous_shift_id?: number | null;
+  previous_closing_cash?: number | null;
+  handover_variance?: number | null;
+  handover_status?: 'Matched' | 'Flagged' | 'Resolved' | string;
 }
 
 export interface CashLedgerEntry {

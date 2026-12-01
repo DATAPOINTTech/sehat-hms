@@ -100,17 +100,20 @@ function handleBillingRoutes(PDO $db, string $method, array $uriParts, ?string $
                 return;
             }
 
+            $isAdmin = function_exists('isAdminUser') && isAdminUser($db, $collectedBy);
             $openShift = function_exists('requireActiveOpenShift')
                 ? requireActiveOpenShift($db, $shiftSessionId, $collectedBy)
                 : null;
-            if (!$openShift) {
+            if (!$openShift && !$isAdmin) {
                 http_response_code(403);
                 echo json_encode(['error' => 'Active shift required: Please start your shift and open the cash drawer before collecting payments.']);
                 return;
             }
-            $shiftSessionId = (int)$openShift['id'];
-            if (!$collectedBy) {
-                $collectedBy = (int)$openShift['user_id'];
+            if ($openShift) {
+                $shiftSessionId = (int)$openShift['id'];
+                if (!$collectedBy) {
+                    $collectedBy = (int)$openShift['user_id'];
+                }
             }
 
             $stmt = $db->prepare("SELECT * FROM invoices WHERE id = ?");
@@ -181,17 +184,20 @@ function handleBillingRoutes(PDO $db, string $method, array $uriParts, ?string $
                 return;
             }
 
+            $isAdmin = function_exists('isAdminUser') && isAdminUser($db, $collectedBy);
             $openShift = function_exists('requireActiveOpenShift')
                 ? requireActiveOpenShift($db, $shiftSessionId, $collectedBy)
                 : null;
-            if (!$openShift) {
+            if (!$openShift && !$isAdmin) {
                 http_response_code(403);
                 echo json_encode(['error' => 'Active shift required: Please start your shift and open the cash drawer before collecting advances.']);
                 return;
             }
-            $shiftSessionId = (int)$openShift['id'];
-            if (!$collectedBy) {
-                $collectedBy = (int)$openShift['user_id'];
+            if ($openShift) {
+                $shiftSessionId = (int)$openShift['id'];
+                if (!$collectedBy) {
+                    $collectedBy = (int)$openShift['user_id'];
+                }
             }
 
             $pStmt = $db->prepare("SELECT id, mr_no, ipd_no, name, surname FROM patients WHERE id = ?");

@@ -79,6 +79,16 @@ function requireActiveOpenShift(PDO $db, ?int $shiftSessionId, ?int $userId): ?a
 }
 
 /**
+ * Checks whether the given user_id belongs to an Active Admin supervisor.
+ */
+function isAdminUser(PDO $db, ?int $userId): bool {
+    if (!$userId) return false;
+    $stmt = $db->prepare("SELECT role FROM users WHERE id = ? AND status = 'Active' LIMIT 1");
+    $stmt->execute([$userId]);
+    return ($stmt->fetchColumn() === 'Admin');
+}
+
+/**
  * Helper to append an entry to the immutable shift cash ledger.
  */
 function recordCashLedgerEntry(
@@ -214,6 +224,50 @@ function handleShiftsRoutes(PDO $db, string $method, array $uriParts, ?string $q
             return;
         }
 
+        // GET /api/shifts/transactions?shift_id=... - Inspect all ledger rows for a specific shift
+        if ($sub === 'transactions') {
+            $shiftId = isset($queryParams['shift_id']) ? (int)$queryParams['shift_id'] : 0;
+            if (!$shiftId) {
+                http_response_code(400);
+                echo json_encode(['error' => 'shift_id is required']);
+                return;
+            }
+
+            $sStmt = $db->prepare("
+                SELECT s.*, u.full_name, u.username, u.role
+                FROM shift_sessions s
+                JOIN users u ON s.user_id = u.id
+                WHERE s.id = ?
+            ");
+            $sStmt->execute([$shiftId]);
+            $shift = $sStmt->fetch();
+            if (!$shift) {
+                http_response_code(404);
+                echo json_encode(['error' => 'Shift session not found']);
+                return;
+            }
+
+            $metrics = computeShiftDrawerMetrics($db, $shiftId, (float)$shift['opening_cash']);
+            $shift = array_merge($shift, $metrics);
+
+            $txStmt = $db->prepare("
+                SELECT cl.*, p.mr_no, p.ipd_no, p.name as patient_name, u.full_name as staff_name
+                FROM cash_ledger cl
+                LEFT JOIN patients p ON cl.patient_id = p.id
+                LEFT JOIN users u ON cl.user_id = u.id
+                WHERE cl.shift_session_id = ?
+                ORDER BY cl.id ASC
+            ");
+            $txStmt->execute([$shiftId]);
+
+            echo json_encode([
+                'success' => true,
+                'shift' => $shift,
+                'transactions' => $txStmt->fetchAll(),
+            ]);
+            return;
+        }
+
         // GET /api/shifts - All shifts for Admin Audit & Reception history
         $stmt = $db->query("
             SELECT s.*, u.full_name, u.username, u.role
@@ -236,14 +290,18 @@ function handleShiftsRoutes(PDO $db, string $method, array $uriParts, ?string $q
             if ($s['status'] === 'Open') {
                 $s['expected_cash'] = $metrics['expected_cash'];
             }
-            if ($s['status'] === 'Flagged') {
+            $isHandoverFlagged = (($s['handover_status'] ?? '') === 'Flagged');
+            if ($s['status'] === 'Flagged' || $isHandoverFlagged) {
                 $flaggedCount++;
             }
             if ((int)$s['is_overtime'] === 1 || (float)$s['overtime_hours'] > 0) {
                 $overtimeCount++;
             }
-            if ($s['discrepancy'] !== null && (float)$s['discrepancy'] < 0) {
+            if ($s['status'] === 'Flagged' && $s['discrepancy'] !== null && (float)$s['discrepancy'] < 0) {
                 $totalShortage += abs((float)$s['discrepancy']);
+            }
+            if ($isHandoverFlagged && isset($s['handover_variance']) && (float)$s['handover_variance'] < 0) {
+                $totalShortage += abs((float)$s['handover_variance']);
             }
         }
 
@@ -337,12 +395,30 @@ function handleShiftsRoutes(PDO $db, string $method, array $uriParts, ?string $q
                 return;
             }
 
+            // Compare opening cash against previous closed shift's actual closing cash
+            $prevShift = $db->query("
+                SELECT id, actual_cash
+                FROM shift_sessions
+                WHERE status != 'Open' AND actual_cash IS NOT NULL
+                ORDER BY id DESC LIMIT 1
+            ")->fetch();
+            $prevShiftId = $prevShift ? (int)$prevShift['id'] : null;
+            $prevClosingCash = $prevShift ? (float)$prevShift['actual_cash'] : null;
+            $handoverVariance = ($prevClosingCash !== null) ? ($openingCash - $prevClosingCash) : 0.0;
+            $handoverStatus = (abs($handoverVariance) > 0.5) ? 'Flagged' : 'Matched';
+
             $stmt = $db->prepare("
                 INSERT INTO shift_sessions (
-                    user_id, shift_type, is_overtime, overtime_reason, opening_cash, expected_cash, status
-                ) VALUES (?, ?, ?, ?, ?, ?, 'Open')
+                    user_id, shift_type, is_overtime, overtime_reason,
+                    opening_cash, expected_cash, status,
+                    previous_shift_id, previous_closing_cash, handover_variance, handover_status
+                ) VALUES (?, ?, ?, ?, ?, ?, 'Open', ?, ?, ?, ?)
             ");
-            $stmt->execute([$userId, $shiftType, $isOvertime, $overtimeReason, $openingCash, $openingCash]);
+            $stmt->execute([
+                $userId, $shiftType, $isOvertime, $overtimeReason,
+                $openingCash, $openingCash,
+                $prevShiftId, $prevClosingCash, $handoverVariance, $handoverStatus
+            ]);
             $shiftId = (int)$db->lastInsertId();
 
             $sStmt = $db->prepare("
@@ -352,10 +428,19 @@ function handleShiftsRoutes(PDO $db, string $method, array $uriParts, ?string $q
             ");
             $sStmt->execute([$shiftId]);
 
+            $msg = "{$shiftType} shift started with opening drawer Rs. " . number_format($openingCash, 0);
+            if ($handoverStatus === 'Flagged') {
+                $msg .= $handoverVariance < 0
+                    ? " — Handover Shortage of Rs. " . number_format(abs($handoverVariance), 0) . " flagged for Admin Audit!"
+                    : " — Handover Excess of Rs. " . number_format($handoverVariance, 0) . " flagged for Admin Audit.";
+            }
+
             http_response_code(201);
             echo json_encode([
                 'success' => true,
-                'message' => "{$shiftType} shift started with opening drawer Rs. " . number_format($openingCash, 0),
+                'message' => $msg,
+                'handover_variance' => $handoverVariance,
+                'handover_status' => $handoverStatus,
                 'shift' => $sStmt->fetch(),
             ]);
             return;
@@ -418,6 +503,56 @@ function handleShiftsRoutes(PDO $db, string $method, array $uriParts, ?string $q
                 'message' => $status === 'Flagged'
                     ? "Shift closed with discrepancy of Rs. " . number_format($discrepancy, 0) . " (Flagged for Admin Audit)"
                     : "Shift balanced and closed cleanly.",
+            ]);
+            return;
+        }
+
+        // POST /api/shifts/resolve - Admin resolves a Flagged shift discrepancy
+        if ($sub === 'resolve') {
+            $shiftId = (int)($data['shift_id'] ?? 0);
+            $auditAction = trim($data['audit_action'] ?? '');
+            $auditNotes = trim($data['audit_notes'] ?? '');
+            $reviewedBy = trim($data['reviewed_by_name'] ?? 'Admin');
+
+            if (!$shiftId || $auditAction === '') {
+                http_response_code(400);
+                echo json_encode(['error' => 'shift_id and audit_action are required']);
+                return;
+            }
+
+            $sStmt = $db->prepare("SELECT * FROM shift_sessions WHERE id = ?");
+            $sStmt->execute([$shiftId]);
+            $shift = $sStmt->fetch();
+            if (!$shift) {
+                http_response_code(404);
+                echo json_encode(['error' => 'Shift session not found']);
+                return;
+            }
+            $hasHandoverFlag = (($shift['handover_status'] ?? '') === 'Flagged');
+            if ($shift['status'] === 'Open' && !$hasHandoverFlag) {
+                http_response_code(400);
+                echo json_encode(['error' => 'Cannot resolve an Open shift without a flagged handover discrepancy.']);
+                return;
+            }
+
+            $newStatus = ($shift['status'] === 'Open') ? 'Open' : 'Resolved';
+            $newHandoverStatus = $hasHandoverFlag ? 'Resolved' : ($shift['handover_status'] ?? 'Matched');
+
+            $uStmt = $db->prepare("
+                UPDATE shift_sessions
+                SET status = ?,
+                    handover_status = ?,
+                    audit_action = ?,
+                    audit_notes = ?,
+                    reviewed_by_name = ?,
+                    reviewed_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+            ");
+            $uStmt->execute([$newStatus, $newHandoverStatus, $auditAction, $auditNotes, $reviewedBy, $shiftId]);
+
+            echo json_encode([
+                'success' => true,
+                'message' => "Shift #{$shiftId} marked Resolved ({$auditAction}).",
             ]);
             return;
         }
