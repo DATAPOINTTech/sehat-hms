@@ -18,6 +18,9 @@ function computeShiftDrawerMetrics(PDO $db, int $shiftId, float $openingCash): a
     $cashOut = 0.0;
     $advancesCash = 0.0;
     $nonCashIn = 0.0;
+    $refundsOut = 0.0;
+    $paymentsOut = 0.0;
+    $handoverOut = 0.0;
 
     foreach ($rows as $row) {
         $amt = (float)$row['total'];
@@ -36,6 +39,13 @@ function computeShiftDrawerMetrics(PDO $db, int $shiftId, float $openingCash): a
         } else {
             if ($isCash) {
                 $cashOut += $amt;
+                if ($row['entry_type'] === 'Refund') {
+                    $refundsOut += $amt;
+                } elseif ($row['entry_type'] === 'Handover') {
+                    $handoverOut += $amt;
+                } else {
+                    $paymentsOut += $amt;
+                }
             }
         }
     }
@@ -44,6 +54,9 @@ function computeShiftDrawerMetrics(PDO $db, int $shiftId, float $openingCash): a
         'cash_in' => $cashIn,
         'advances_cash' => $advancesCash,
         'cash_out' => $cashOut,
+        'refunds_out' => $refundsOut,
+        'payments_out' => $paymentsOut,
+        'handover_out' => $handoverOut,
         'non_cash_in' => $nonCashIn,
         'expected_cash' => $openingCash + $cashIn - $cashOut,
     ];
@@ -102,7 +115,9 @@ function recordCashLedgerEntry(
     float $amount,
     string $paymentMethod,
     string $description,
-    string $referenceNo = ''
+    string $referenceNo = '',
+    string $payeeName = '',
+    string $serviceCategory = ''
 ): void {
     if ($amount <= 0) return;
 
@@ -113,11 +128,22 @@ function recordCashLedgerEntry(
         }
     }
 
+    if ($referenceNo === '') {
+        $maxId = (int)$db->query("SELECT COALESCE(MAX(id), 0) FROM cash_ledger")->fetchColumn();
+        $referenceNo = ($direction === 'OUT')
+            ? (string)(62525 + $maxId)
+            : (string)(273100 + $maxId);
+    }
+
+    $handoverAmt = ($entryType === 'Handover') ? $amount : 0.0;
+    $svcCat = $serviceCategory !== '' ? $serviceCategory : $entryType;
+
     $stmt = $db->prepare("
         INSERT INTO cash_ledger (
             shift_session_id, user_id, patient_id, invoice_id,
-            entry_type, direction, amount, payment_method, reference_no, description
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            entry_type, direction, amount, payment_method, reference_no, description,
+            payee_name, service_category, handover_amount
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ");
     $stmt->execute([
         $shiftSessionId,
@@ -130,6 +156,9 @@ function recordCashLedgerEntry(
         $paymentMethod,
         $referenceNo,
         $description,
+        $payeeName,
+        $svcCat,
+        $handoverAmt,
     ]);
 }
 
@@ -138,6 +167,147 @@ function handleShiftsRoutes(PDO $db, string $method, array $uriParts, ?string $q
     parse_str($queryString ?? '', $queryParams);
 
     if ($method === 'GET') {
+        // GET /api/shifts/statement?from=YYYY-MM-DD&to=YYYY-MM-DD&user_id=...
+        if ($sub === 'statement') {
+            $from = trim($queryParams['from'] ?? date('Y-m-d'));
+            $to = trim($queryParams['to'] ?? date('Y-m-d'));
+            $filterUserId = isset($queryParams['user_id']) && $queryParams['user_id'] !== '' ? (int)$queryParams['user_id'] : 0;
+
+            // Compute running cash-in-hand opening balance prior to $from
+            $preSql = "
+                SELECT direction, payment_method, amount
+                FROM cash_ledger
+                WHERE date(created_at) < ?
+            ";
+            $preParams = [$from];
+            if ($filterUserId > 0) {
+                $preSql .= " AND user_id = ?";
+                $preParams[] = $filterUserId;
+            }
+            $preStmt = $db->prepare($preSql);
+            $preStmt->execute($preParams);
+            $openingBalance = 0.0;
+            foreach ($preStmt->fetchAll() as $pr) {
+                $isCash = str_contains(strtolower($pr['payment_method'] ?? 'Cash'), 'cash');
+                if (!$isCash) continue;
+                $openingBalance += ($pr['direction'] === 'IN') ? (float)$pr['amount'] : -(float)$pr['amount'];
+            }
+
+            // Include initial shift float if no prior ledger rows existed before $from
+            $firstShiftSql = "SELECT COALESCE(opening_cash, 0) FROM shift_sessions WHERE date(started_at) >= ? AND date(started_at) <= ?";
+            $fsParams = [$from, $to];
+            if ($filterUserId > 0) {
+                $firstShiftSql .= " AND user_id = ?";
+                $fsParams[] = $filterUserId;
+            }
+            $firstShiftSql .= " ORDER BY id ASC LIMIT 1";
+            $fsStmt = $db->prepare($firstShiftSql);
+            $fsStmt->execute($fsParams);
+            $firstOpening = $fsStmt->fetchColumn();
+            if ($firstOpening !== false && $openingBalance == 0.0) {
+                $openingBalance = (float)$firstOpening;
+            }
+
+            $sql = "
+                SELECT cl.*, u.username, u.full_name as staff_name,
+                       p.mr_no, p.ipd_no, p.name as patient_name, p.surname as patient_surname
+                FROM cash_ledger cl
+                LEFT JOIN users u ON cl.user_id = u.id
+                LEFT JOIN patients p ON cl.patient_id = p.id
+                WHERE date(cl.created_at) >= ? AND date(cl.created_at) <= ?
+            ";
+            $params = [$from, $to];
+            if ($filterUserId > 0) {
+                $sql .= " AND cl.user_id = ?";
+                $params[] = $filterUserId;
+            }
+            $sql .= " ORDER BY cl.id ASC";
+
+            $stmt = $db->prepare($sql);
+            $stmt->execute($params);
+            $rawRows = $stmt->fetchAll();
+
+            $runningCash = $openingBalance;
+            $totCash = 0.0;
+            $totCard = 0.0;
+            $totRefund = 0.0;
+            $totPayment = 0.0;
+            $totHandover = 0.0;
+
+            $statementRows = [];
+            foreach ($rawRows as $r) {
+                $amt = (float)$r['amount'];
+                $method = strtolower(trim($r['payment_method'] ?? 'Cash'));
+                $isCash = str_contains($method, 'cash');
+
+                $cashCol = 0.0;
+                $cardCol = 0.0;
+                $refundCol = 0.0;
+                $paymentCol = 0.0;
+                $handoverCol = 0.0;
+
+                if ($r['direction'] === 'IN') {
+                    if ($isCash) {
+                        $cashCol = $amt;
+                        $runningCash += $amt;
+                        $totCash += $amt;
+                    } else {
+                        $cardCol = $amt;
+                        $totCard += $amt;
+                    }
+                } else {
+                    if ($r['entry_type'] === 'Refund') {
+                        $refundCol = $amt;
+                        $totRefund += $amt;
+                    } elseif ($r['entry_type'] === 'Handover') {
+                        $handoverCol = $amt;
+                        $totHandover += $amt;
+                    } else {
+                        $paymentCol = $amt;
+                        $totPayment += $amt;
+                    }
+                    if ($isCash) {
+                        $runningCash -= $amt;
+                    }
+                }
+
+                $statementRows[] = [
+                    's_no' => 326400 + (int)$r['id'],
+                    'ref_no' => $r['reference_no'] ?: (string)(273100 + (int)$r['id']),
+                    'receipt_date' => $r['created_at'],
+                    'service' => $r['description'],
+                    'entry_type' => $r['entry_type'],
+                    'cash' => $cashCol,
+                    'credit_card' => $cardCol,
+                    'refund' => $refundCol,
+                    'payment' => $paymentCol,
+                    'comp_crw' => (float)($r['comp_crw'] ?? 0),
+                    'hand_over' => $handoverCol,
+                    'cash_in_hand' => $runningCash,
+                    'user' => strtoupper($r['username'] ?: 'SYSTEM'),
+                    'staff_name' => $r['staff_name'] ?: 'System',
+                ];
+            }
+
+            echo json_encode([
+                'success' => true,
+                'hospital_name' => 'SEHAT MEDICAL & TRAUMA CENTRE',
+                'from' => $from,
+                'to' => $to,
+                'opening_balance' => $openingBalance,
+                'closing_balance' => $runningCash,
+                'totals' => [
+                    'cash' => $totCash,
+                    'credit_card' => $totCard,
+                    'refund' => $totRefund,
+                    'payment' => $totPayment,
+                    'hand_over' => $totHandover,
+                ],
+                'rows' => $statementRows,
+            ]);
+            return;
+        }
+
         // GET /api/shifts/schedules - custom 12-hour shift timings
         if ($sub === 'schedules') {
             $rows = $db->query("
@@ -503,6 +673,87 @@ function handleShiftsRoutes(PDO $db, string $method, array $uriParts, ?string $q
                 'message' => $status === 'Flagged'
                     ? "Shift closed with discrepancy of Rs. " . number_format($discrepancy, 0) . " (Flagged for Admin Audit)"
                     : "Shift balanced and closed cleanly.",
+            ]);
+            return;
+        }
+
+        // POST /api/shifts/outflow - Record Doctor Payout, Refund, Over Close, or Handover from Drawer
+        if ($sub === 'outflow') {
+            $shiftSessionId = !empty($data['shift_session_id']) ? (int)$data['shift_session_id'] : null;
+            $userId = !empty($data['user_id']) ? (int)$data['user_id'] : null;
+            $patientId = !empty($data['patient_id']) ? (int)$data['patient_id'] : null;
+            $outflowType = trim($data['outflow_type'] ?? 'Doctor Payout');
+            $payeeName = trim($data['payee_name'] ?? '');
+            $amount = (float)($data['amount'] ?? 0);
+            $notes = trim($data['description'] ?? '');
+            $referenceNo = trim($data['reference_no'] ?? '');
+
+            $allowedTypes = ['Doctor Payout', 'Refund', 'Over Close', 'Handover', 'Drawer Expense'];
+            if (!in_array($outflowType, $allowedTypes, true) || $amount <= 0) {
+                http_response_code(400);
+                echo json_encode(['error' => 'Valid outflow_type and positive amount are required']);
+                return;
+            }
+
+            $isAdmin = isAdminUser($db, $userId);
+            $openShift = requireActiveOpenShift($db, $shiftSessionId, $userId);
+            if (!$openShift && !$isAdmin) {
+                http_response_code(403);
+                echo json_encode(['error' => 'Active shift required before recording a cash drawer outflow.']);
+                return;
+            }
+            if ($openShift) {
+                $shiftSessionId = (int)$openShift['id'];
+                if (!$userId) $userId = (int)$openShift['user_id'];
+            }
+
+            $patLabel = '';
+            if ($patientId) {
+                $pStmt = $db->prepare("SELECT mr_no, ipd_no, name, surname FROM patients WHERE id = ?");
+                $pStmt->execute([$patientId]);
+                $pat = $pStmt->fetch();
+                if ($pat) {
+                    $patLabel = trim("{$pat['name']} {$pat['surname']}") . " (" . ($pat['ipd_no'] ?: $pat['mr_no']) . ")";
+                }
+            }
+
+            if ($notes !== '') {
+                $desc = $notes;
+            } elseif ($outflowType === 'Over Close') {
+                $desc = "Payee OVER CLOSE PAID TO " . number_format($amount, 0) . "/=";
+                $payeeName = $payeeName !== '' ? $payeeName : 'OVER CLOSE';
+            } elseif ($outflowType === 'Doctor Payout') {
+                $docLabel = $payeeName !== '' ? strtoupper($payeeName) : 'CONSULTANT';
+                $ptnPart = $patLabel !== '' ? " PTN {$patLabel}" : '';
+                $desc = "Payee {$docLabel}{$ptnPart} PAID TO " . number_format($amount, 0) . "/=";
+            } elseif ($outflowType === 'Refund') {
+                $desc = "Refund" . ($patLabel !== '' ? " — {$patLabel}" : ($payeeName !== '' ? " to {$payeeName}" : ''));
+            } elseif ($outflowType === 'Handover') {
+                $desc = "Hand over" . ($payeeName !== '' ? " to {$payeeName}" : '');
+            } else {
+                $desc = "{$outflowType}" . ($payeeName !== '' ? " — {$payeeName}" : '');
+            }
+
+            recordCashLedgerEntry(
+                $db,
+                $shiftSessionId,
+                $userId,
+                $patientId,
+                null,
+                $outflowType,
+                'OUT',
+                $amount,
+                'Cash',
+                $desc,
+                $referenceNo,
+                $payeeName,
+                $outflowType
+            );
+
+            http_response_code(201);
+            echo json_encode([
+                'success' => true,
+                'message' => "{$outflowType} of Rs. " . number_format($amount, 0) . " recorded in drawer ledger.",
             ]);
             return;
         }

@@ -4,9 +4,9 @@
 import React, { useState, useEffect } from 'react';
 import {
   Bed, ArrowRightLeft, LogOut, CheckCircle2, UserPlus,
-  RefreshCw, DollarSign, Calendar, Clock, AlertCircle
+  RefreshCw, Snowflake
 } from 'lucide-react';
-import { getRooms, admitPatientToRoom, transferRoom, dischargePatient, updateRoomStatus, getPatients, getDoctors } from '@/lib/api';
+import { getRooms, admitPatientToRoom, transferRoom, dischargePatient, updateRoomStatus, getPatients, getDoctors, adjustRoomAc } from '@/lib/api';
 import { Room, Patient, Doctor } from '@/lib/types';
 import PatientProfileModal from '@/components/PatientProfileModal';
 import PermissionGuard from '@/components/PermissionGuard';
@@ -34,6 +34,12 @@ export default function RoomsPage() {
   });
 
   const [dischargeResult, setDischargeResult] = useState<any | null>(null);
+  const [acModalRoom, setAcModalRoom] = useState<Room | null>(null);
+  const [acForm, setAcForm] = useState({
+    ac_working: true,
+    ac_days_override: '',
+    ac_adjustment_reason: '',
+  });
 
   const fetchRooms = async () => {
     try {
@@ -98,6 +104,37 @@ export default function RoomsPage() {
       fetchRooms();
     } catch (err: any) {
       alert('Status update error: ' + (err.message || err));
+    }
+  };
+
+  const openAcModal = (room: Room) => {
+    const activeStay = room.stays?.find((s) => s.is_active === 1);
+    setAcModalRoom(room);
+    setAcForm({
+      ac_working: (room.ac_working ?? 1) === 1,
+      ac_days_override:
+        activeStay?.ac_days_override !== null && activeStay?.ac_days_override !== undefined
+          ? String(activeStay.ac_days_override)
+          : '',
+      ac_adjustment_reason: activeStay?.ac_adjustment_reason || '',
+    });
+  };
+
+  const handleSaveAcAdjustment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!acModalRoom) return;
+    try {
+      await adjustRoomAc({
+        room_id: acModalRoom.id,
+        admission_id: acModalRoom.admission_id || undefined,
+        ac_working: acForm.ac_working,
+        ac_days_override: acForm.ac_days_override === '' ? '' : Number(acForm.ac_days_override),
+        ac_adjustment_reason: acForm.ac_adjustment_reason,
+      });
+      setAcModalRoom(null);
+      fetchRooms();
+    } catch (err: any) {
+      alert('Failed to save A/C adjustment: ' + (err.message || err));
     }
   };
 
@@ -211,24 +248,39 @@ export default function RoomsPage() {
                     Rs. {Number(room.daily_rate).toLocaleString()}/day
                   </span>
                 </div>
+                <div className="flex items-center justify-between text-[11px] text-slate-400 mt-0.5">
+                  <span>Room: Rs. {Number(room.room_rate ?? room.daily_rate).toLocaleString()}</span>
+                  {Number(room.ac_rate || 0) > 0 || room.has_ac === 1 ? (
+                    <span className={room.ac_working === 0 ? 'text-red-500 font-bold' : 'text-cyan-600 font-semibold'}>
+                      {room.ac_working === 0 ? 'A/C Off (Fault)' : `A/C: +Rs. ${Number(room.ac_rate || 0).toLocaleString()}`}
+                    </span>
+                  ) : (
+                    <span>Non-AC</span>
+                  )}
+                </div>
 
                 {/* Patient Occupancy Info */}
                 {isOccupied && room.patient_name && (
                   <div className="mt-3 p-3 rounded-xl bg-indigo-50/60 dark:bg-indigo-950/30 border border-indigo-100 dark:border-indigo-900/40 text-xs space-y-1.5">
                     <div className="flex items-center justify-between">
                       <span className="font-bold text-indigo-950 dark:text-indigo-200">
-                        {room.patient_name}
+                        {room.patient_name} {room.patient_surname || ''}
                       </span>
                       <button
                         onClick={() => setSelectedPatientModalId(room.patient_id || null)}
                         className="font-mono font-bold text-[10px] text-blue-600 dark:text-blue-400 underline"
                       >
-                        {room.mr_no}
+                        {room.ipd_no || room.mr_no}
                       </button>
                     </div>
                     <p className="text-[11px] text-slate-500 line-clamp-1">
                       Dx: {room.diagnosis}
                     </p>
+                    {room.stays && room.stays.length > 1 && (
+                      <div className="text-[10px] text-indigo-700 dark:text-indigo-300 font-semibold">
+                        Transferred ({room.stays.length} room stays)
+                      </div>
+                    )}
                     <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400 pt-1 border-t border-indigo-100 dark:border-indigo-900/40">
                       <span>Stay: {room.current_stay_days || 1} day(s)</span>
                       <span className="font-mono font-bold text-indigo-700 dark:text-indigo-300">
@@ -266,6 +318,16 @@ export default function RoomsPage() {
                       <ArrowRightLeft className="w-3 h-3" />
                       Transfer
                     </button>
+                    {(room.has_ac === 1 || Number(room.ac_rate || 0) > 0) && (
+                      <button
+                        onClick={() => openAcModal(room)}
+                        className="py-1.5 px-2 bg-cyan-50 dark:bg-cyan-950/40 hover:bg-cyan-100 text-cyan-700 dark:text-cyan-300 border border-cyan-200 dark:border-cyan-800 rounded-lg font-bold flex items-center justify-center gap-1 transition"
+                        title="Adjust A/C status or days"
+                      >
+                        <Snowflake className="w-3 h-3" />
+                        A/C
+                      </button>
+                    )}
                     <button
                       onClick={() => handleDischarge(room.admission_id!)}
                       className="flex-1 py-1.5 px-2 bg-red-600 hover:bg-red-700 text-white rounded-lg font-bold flex items-center justify-center gap-1 transition shadow-sm"
@@ -433,6 +495,74 @@ export default function RoomsPage() {
                   className="px-4 py-2 text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl shadow-md"
                 >
                   Execute Transfer
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Adjust A/C Charges Modal */}
+      {acModalRoom && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+          <div className="relative w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 p-6 space-y-4">
+            <h3 className="font-bold text-base text-slate-900 dark:text-white flex items-center gap-2">
+              <Snowflake className="w-5 h-5 text-cyan-600" />
+              Adjust A/C Charges — {acModalRoom.room_number}
+            </h3>
+            <p className="text-xs text-slate-500">
+              Patient: <strong>{acModalRoom.patient_name}</strong> • A/C Rate: Rs. {Number(acModalRoom.ac_rate || 0).toLocaleString()}/day
+            </p>
+            <form onSubmit={handleSaveAcAdjustment} className="space-y-3.5 text-xs">
+              <label className="flex items-center gap-2 cursor-pointer p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                <input
+                  type="checkbox"
+                  checked={acForm.ac_working}
+                  onChange={(e) => setAcForm({ ...acForm, ac_working: e.target.checked })}
+                />
+                <span className="font-bold text-slate-800 dark:text-slate-200">
+                  Room A/C is working (uncheck if A/C broke down / off)
+                </span>
+              </label>
+
+              <div>
+                <label className="font-semibold text-slate-700 dark:text-slate-300">
+                  Override Billed A/C Days (leave blank for automatic)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  value={acForm.ac_days_override}
+                  onChange={(e) => setAcForm({ ...acForm, ac_days_override: e.target.value })}
+                  placeholder={`Current stay: ${acModalRoom.current_stay_days || 1} day(s)`}
+                  className="w-full mt-1 px-3 py-2 text-sm border rounded-xl dark:bg-slate-800 dark:border-slate-700 font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="font-semibold text-slate-700 dark:text-slate-300">Reason for Adjustment</label>
+                <input
+                  type="text"
+                  value={acForm.ac_adjustment_reason}
+                  onChange={(e) => setAcForm({ ...acForm, ac_adjustment_reason: e.target.value })}
+                  placeholder="e.g. Room AC not cooling for 1 day"
+                  className="w-full mt-1 px-3 py-2 text-sm border rounded-xl dark:bg-slate-800 dark:border-slate-700"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setAcModalRoom(null)}
+                  className="px-4 py-2 font-semibold text-slate-500"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-cyan-600 hover:bg-cyan-700 text-white font-bold rounded-xl shadow"
+                >
+                  Save A/C Adjustment
                 </button>
               </div>
             </form>

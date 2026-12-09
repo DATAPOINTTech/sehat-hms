@@ -12,7 +12,7 @@ import {
   getQueue, getDoctors, callPatientToken, skipPatientToken,
   bookAppointment, getPatients, registerPatient, getPanels, getRooms,
   getActiveShift, startShiftSession, closeShiftSession, recordAdvancePayment, getShiftStaff,
-  getShiftSchedules
+  getShiftSchedules, recordShiftOutflow
 } from '@/lib/api';
 import {
   QueueToken, Doctor, Patient, PanelItem, Room, ShiftSession, CashLedgerEntry, ShiftSchedule
@@ -20,6 +20,7 @@ import {
 import { useAuth } from '@/context/AuthContext';
 import CountdownTimer from '@/components/CountdownTimer';
 import PatientProfileModal from '@/components/PatientProfileModal';
+import CashStatementModal from '@/components/CashStatementModal';
 import PermissionGuard from '@/components/PermissionGuard';
 
 export default function ReceptionDeskPage() {
@@ -36,6 +37,15 @@ export default function ReceptionDeskPage() {
   const [isStartShiftOpen, setIsStartShiftOpen] = useState(false);
   const [isCloseShiftOpen, setIsCloseShiftOpen] = useState(false);
   const [isLedgerOpen, setIsLedgerOpen] = useState(false);
+  const [isOutflowOpen, setIsOutflowOpen] = useState(false);
+  const [isStatementOpen, setIsStatementOpen] = useState(false);
+  const [outflowForm, setOutflowForm] = useState({
+    outflow_type: 'Doctor Payout' as 'Doctor Payout' | 'Refund' | 'Over Close' | 'Handover',
+    payee_name: '',
+    patient_id: '',
+    amount: '',
+    description: '',
+  });
 
   const [startShiftForm, setStartShiftForm] = useState({
     shift_type: 'Morning',
@@ -387,6 +397,42 @@ export default function ReceptionDeskPage() {
     }
   };
 
+  const handleOutflowSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const amt = parseFloat(outflowForm.amount);
+    if (!amt || amt <= 0) {
+      alert('Enter a valid positive amount');
+      return;
+    }
+    setShiftBusy(true);
+    try {
+      const res = await recordShiftOutflow({
+        shift_session_id: activeShift?.id ?? null,
+        user_id: user?.id ?? null,
+        patient_id: outflowForm.patient_id ? Number(outflowForm.patient_id) : null,
+        outflow_type: outflowForm.outflow_type,
+        payee_name: outflowForm.payee_name,
+        amount: amt,
+        description: outflowForm.description,
+      });
+      setIsOutflowOpen(false);
+      setOutflowForm({
+        outflow_type: 'Doctor Payout',
+        payee_name: '',
+        patient_id: '',
+        amount: '',
+        description: '',
+      });
+      setShiftBannerMsg(res.message);
+      setTimeout(() => setShiftBannerMsg(null), 6000);
+      await loadShiftState();
+    } catch (err: any) {
+      alert(err.message || 'Failed to record drawer outflow');
+    } finally {
+      setShiftBusy(false);
+    }
+  };
+
   const handleCall = async (tokenId: number) => {
     try {
       await callPatientToken(tokenId);
@@ -485,6 +531,13 @@ export default function ReceptionDeskPage() {
                   <UserPlus className="w-4 h-4" />
                   + Register Patient
                 </button>
+                <button
+                  onClick={() => setIsStatementOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 bg-white/10 hover:bg-white/20 text-white text-xs font-semibold rounded-xl transition"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  Cash Statement
+                </button>
                 {activeShift && (
                   <button
                     onClick={() => setIsLedgerOpen(true)}
@@ -525,6 +578,10 @@ export default function ReceptionDeskPage() {
                     <strong className="font-mono text-emerald-300">+Rs. {Number(activeShift.cash_in || 0).toLocaleString()}</strong>
                   </div>
                   <div>
+                    <span className="text-blue-300">Cash Out:</span>{' '}
+                    <strong className="font-mono text-rose-300">-Rs. {Number(activeShift.cash_out || 0).toLocaleString()}</strong>
+                  </div>
+                  <div>
                     <span className="text-blue-300">Drawer Expected:</span>{' '}
                     <strong className="font-mono text-base text-white">Rs. {expectedCash.toLocaleString()}</strong>
                   </div>
@@ -538,6 +595,20 @@ export default function ReceptionDeskPage() {
                 >
                   <UserPlus className="w-4 h-4" />
                   + Register Patient
+                </button>
+                <button
+                  onClick={() => setIsOutflowOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold rounded-xl shadow transition"
+                >
+                  <Banknote className="w-3.5 h-3.5" />
+                  Pay / Outflow
+                </button>
+                <button
+                  onClick={() => setIsStatementOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 bg-white/10 hover:bg-white/20 text-white text-xs font-semibold rounded-xl transition"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  Cash Statement
                 </button>
                 <button
                   onClick={() => setIsLedgerOpen(true)}
@@ -1605,6 +1676,118 @@ export default function ReceptionDeskPage() {
             onUpdate={refreshAll}
           />
         )}
+
+        {/* MODAL: Record Drawer Outflow (Doctor Payout / Refund / Over Close / Handover) */}
+        {isOutflowOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+            <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 p-6 space-y-4">
+              <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+                <h3 className="font-bold text-base text-slate-900 dark:text-white flex items-center gap-2">
+                  <Banknote className="w-5 h-5 text-rose-600" />
+                  Record Cash Drawer Outflow
+                </h3>
+                <button onClick={() => setIsOutflowOpen(false)} className="text-slate-400">✕</button>
+              </div>
+              <form onSubmit={handleOutflowSubmit} className="space-y-3.5 text-xs">
+                <div>
+                  <label className="font-semibold">Outflow Type *</label>
+                  <select
+                    value={outflowForm.outflow_type}
+                    onChange={(e) => setOutflowForm({ ...outflowForm, outflow_type: e.target.value as any })}
+                    className="w-full mt-1 px-3 py-2 text-sm border rounded-xl dark:bg-slate-800 dark:border-slate-700"
+                  >
+                    <option value="Doctor Payout">Doctor / Payee Payout (from drawer)</option>
+                    <option value="Refund">Patient Refund</option>
+                    <option value="Over Close">Over Close (Safe Drop to Rs. 0)</option>
+                    <option value="Handover">Cash Handover to Next Staff</option>
+                  </select>
+                </div>
+
+                {outflowForm.outflow_type !== 'Over Close' && (
+                  <div>
+                    <label className="font-semibold">
+                      {outflowForm.outflow_type === 'Doctor Payout' ? 'Doctor / Payee Name *' : 'Payee / Recipient Name'}
+                    </label>
+                    <input
+                      type="text"
+                      required={outflowForm.outflow_type === 'Doctor Payout'}
+                      value={outflowForm.payee_name}
+                      onChange={(e) => setOutflowForm({ ...outflowForm, payee_name: e.target.value })}
+                      placeholder={outflowForm.outflow_type === 'Doctor Payout' ? 'e.g. DR FAISAL RAJPUT' : 'Name'}
+                      className="w-full mt-1 px-3 py-2 text-sm border rounded-xl dark:bg-slate-800 dark:border-slate-700"
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <label className="font-semibold">Related Patient (Optional)</label>
+                  <select
+                    value={outflowForm.patient_id}
+                    onChange={(e) => setOutflowForm({ ...outflowForm, patient_id: e.target.value })}
+                    className="w-full mt-1 px-3 py-2 text-sm border rounded-xl dark:bg-slate-800 dark:border-slate-700"
+                  >
+                    <option value="">None / General</option>
+                    {patientsList.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.ipd_no ? `${p.ipd_no} / ` : ''}{p.mr_no} — {p.name} {p.surname}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="font-semibold">Amount (Rs.) *</label>
+                  <div className="flex gap-2 mt-1">
+                    <input
+                      type="number"
+                      min="1"
+                      required
+                      value={outflowForm.amount}
+                      onChange={(e) => setOutflowForm({ ...outflowForm, amount: e.target.value })}
+                      placeholder="e.g. 9000"
+                      className="w-full px-3 py-2 text-base border rounded-xl dark:bg-slate-800 dark:border-slate-700 font-mono font-bold"
+                    />
+                    {outflowForm.outflow_type === 'Over Close' && expectedCash > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setOutflowForm({ ...outflowForm, amount: String(expectedCash) })}
+                        className="px-3 py-2 bg-amber-100 text-amber-800 font-bold rounded-xl whitespace-nowrap"
+                      >
+                        Drop All ({expectedCash.toLocaleString()})
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="font-semibold">Custom Note / Visit Details (Optional)</label>
+                  <input
+                    type="text"
+                    value={outflowForm.description}
+                    onChange={(e) => setOutflowForm({ ...outflowForm, description: e.target.value })}
+                    placeholder="e.g. (3) ICU VISIT or reason"
+                    className="w-full mt-1 px-3 py-2 text-sm border rounded-xl dark:bg-slate-800 dark:border-slate-700"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={shiftBusy}
+                  className="w-full py-2.5 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl shadow"
+                >
+                  {shiftBusy ? 'Recording...' : `Confirm ${outflowForm.outflow_type}`}
+                </button>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* Cash Inflow / Outflow Statement Modal */}
+        <CashStatementModal
+          isOpen={isStatementOpen}
+          onClose={() => setIsStatementOpen(false)}
+          defaultUserId={!isAdmin && user?.id ? user.id : ''}
+        />
       </div>
     </PermissionGuard>
   );

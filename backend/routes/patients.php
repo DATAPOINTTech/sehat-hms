@@ -343,6 +343,17 @@ function handlePatientsRoutes(PDO $db, string $method, array $uriParts, ?string 
             ]);
             $admId = (int)$db->lastInsertId();
             $db->prepare("UPDATE rooms SET status = 'Occupied', current_admission_id = ? WHERE id = ?")->execute([$admId, $roomId]);
+
+            $rmStmt = $db->prepare("SELECT room_number, ward_category, room_rate, ac_rate, ac_working FROM rooms WHERE id = ?");
+            $rmStmt->execute([$roomId]);
+            $rmInfo = $rmStmt->fetch();
+            if ($rmInfo) {
+                $effAc = ((int)$rmInfo['ac_working'] === 1) ? (float)$rmInfo['ac_rate'] : 0.0;
+                $db->prepare("
+                    INSERT INTO admission_room_stays (admission_id, room_id, room_number, ward_category, room_rate, ac_rate, is_active)
+                    VALUES (?, ?, ?, ?, ?, ?, 1)
+                ")->execute([$admId, $roomId, $rmInfo['room_number'], $rmInfo['ward_category'], (float)$rmInfo['room_rate'], $effAc]);
+            }
         }
 
         // Optional Initial Advance / Registration Fee into Shift Drawer

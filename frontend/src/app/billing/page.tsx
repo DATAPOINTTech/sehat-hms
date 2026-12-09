@@ -4,18 +4,22 @@
 import React, { useState, useEffect } from 'react';
 import {
   Receipt, DollarSign, CreditCard, Printer, CheckCircle2,
-  Clock, AlertCircle, RefreshCw, X, Wrench
+  Clock, AlertCircle, RefreshCw, X, Wrench, Plus, FileSpreadsheet
 } from 'lucide-react';
 import { getBillingOverview, recordPayment, getActiveShift } from '@/lib/api';
 import { Invoice } from '@/lib/types';
 import { useAuth } from '@/context/AuthContext';
 import PatientProfileModal from '@/components/PatientProfileModal';
 import BillingCorrectionModal from '@/components/BillingCorrectionModal';
+import HospitalBillModal, { printHospitalBillSheet } from '@/components/HospitalBillModal';
+import CashStatementModal from '@/components/CashStatementModal';
 import PermissionGuard from '@/components/PermissionGuard';
 
 export default function BillingPage() {
   const { user } = useAuth();
   const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [isHospitalBillOpen, setIsHospitalBillOpen] = useState(false);
+  const [isStatementOpen, setIsStatementOpen] = useState(false);
   const [stats, setStats] = useState({ total_revenue: 0, total_collected: 0, total_pending: 0 });
   const [loading, setLoading] = useState(true);
   const [payingInvoice, setPayingInvoice] = useState<Invoice | null>(null);
@@ -84,13 +88,29 @@ export default function BillingPage() {
           </div>
         </div>
 
-        <button
-          onClick={fetchBilling}
-          className="p-2 border rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 self-start sm:self-center"
-          title="Refresh Ledger"
-        >
-          <RefreshCw className="w-4 h-4" />
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-center">
+          <button
+            onClick={() => setIsHospitalBillOpen(true)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow transition"
+          >
+            <Plus className="w-4 h-4" />
+            New 28-Item Hospital Bill
+          </button>
+          <button
+            onClick={() => setIsStatementOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold rounded-xl transition"
+          >
+            <FileSpreadsheet className="w-4 h-4 text-blue-600" />
+            Cash Statement
+          </button>
+          <button
+            onClick={fetchBilling}
+            className="p-2 border rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500"
+            title="Refresh Ledger"
+          >
+            <RefreshCw className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
       {/* KPI Cards */}
@@ -207,11 +227,17 @@ export default function BillingPage() {
                       </button>
 
                       <button
-                        onClick={() => setPrintingInvoice(inv)}
+                        onClick={() => {
+                          if (inv.bill_type === 'Hospital28') {
+                            printHospitalBillSheet(inv);
+                          } else {
+                            setPrintingInvoice(inv);
+                          }
+                        }}
                         className="px-3 py-1.5 text-xs font-semibold border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl text-slate-700 dark:text-slate-300 flex items-center gap-1.5 transition"
                       >
                         <Printer className="w-3.5 h-3.5" />
-                        Receipt
+                        {inv.bill_type === 'Hospital28' ? 'Print Bill' : 'Receipt'}
                       </button>
                     </div>
                   </div>
@@ -361,6 +387,19 @@ export default function BillingPage() {
           onUpdate={fetchBilling}
         />
       )}
+
+      {/* 28-Item Hospital Bill Modal */}
+      <HospitalBillModal
+        isOpen={isHospitalBillOpen}
+        onClose={() => setIsHospitalBillOpen(false)}
+        onCreated={fetchBilling}
+      />
+
+      {/* Cash Inflow / Outflow Statement Modal */}
+      <CashStatementModal
+        isOpen={isStatementOpen}
+        onClose={() => setIsStatementOpen(false)}
+      />
     </div>
     </PermissionGuard>
   );

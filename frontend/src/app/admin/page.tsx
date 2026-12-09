@@ -4,10 +4,11 @@
 import React, { useState, useEffect } from 'react';
 import {
   ShieldCheck, UserPlus, CheckCircle2, Save, RefreshCw,
-  Stethoscope, Receipt, Wrench, Users, Plus, Clock, AlertTriangle, Trash2, Wallet
+  Stethoscope, Receipt, Wrench, Users, Plus, Clock, AlertTriangle, Trash2, Wallet, FileSpreadsheet
 } from 'lucide-react';
 import PermissionGuard from '@/components/PermissionGuard';
 import BillingCorrectionModal from '@/components/BillingCorrectionModal';
+import CashStatementModal from '@/components/CashStatementModal';
 import {
   getAdminUsers, createAdminUser, updateUserPermissions,
   getDoctors, addDoctor, updateDoctor, getBillingOverview, getAllShifts,
@@ -61,6 +62,7 @@ export default function AdminAccessPage() {
     audit_notes: '',
   });
   const [savingResolve, setSavingResolve] = useState(false);
+  const [isStatementOpen, setIsStatementOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [savingUserId, setSavingUserId] = useState<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -799,6 +801,18 @@ export default function AdminAccessPage() {
               </form>
             </div>
 
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-bold text-sm text-slate-900 dark:text-white">Shift Cash Reconciliation &amp; Handover Audit</h3>
+              <button
+                type="button"
+                onClick={() => setIsStatementOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl shadow-sm transition"
+              >
+                <FileSpreadsheet className="w-4 h-4" />
+                Open Cash Inflow / Outflow Statement
+              </button>
+            </div>
+
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
               <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
                 <span className="text-[11px] font-bold uppercase text-slate-500">Total Shifts Logged</span>
@@ -1417,6 +1431,11 @@ export default function AdminAccessPage() {
             }}
           />
         )}
+        {/* Cash Inflow / Outflow Statement Modal */}
+        <CashStatementModal
+          isOpen={isStatementOpen}
+          onClose={() => setIsStatementOpen(false)}
+        />
       </div>
     </PermissionGuard>
   );

@@ -16,6 +16,8 @@ import {
   ShiftSchedule,
   ShiftSession,
   CashLedgerEntry,
+  CashStatementRow,
+  HospitalBillRow,
 } from './types';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api';
@@ -182,6 +184,50 @@ export async function resolveShiftAudit(data: {
     method: 'POST',
     body: JSON.stringify(data),
   });
+}
+
+export async function recordShiftOutflow(data: {
+  shift_session_id?: number | null;
+  user_id?: number | null;
+  patient_id?: number | null;
+  outflow_type: 'Doctor Payout' | 'Refund' | 'Over Close' | 'Handover' | 'Drawer Expense';
+  payee_name?: string;
+  amount: number;
+  description?: string;
+  reference_no?: string;
+}): Promise<{ success: boolean; message: string }> {
+  return fetchJson('/shifts/outflow', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+}
+
+export async function getCashStatement(params?: {
+  from?: string;
+  to?: string;
+  user_id?: number | string;
+}): Promise<{
+  success: boolean;
+  hospital_name: string;
+  from: string;
+  to: string;
+  opening_balance: number;
+  closing_balance: number;
+  totals: {
+    cash: number;
+    credit_card: number;
+    refund: number;
+    payment: number;
+    hand_over: number;
+  };
+  rows: CashStatementRow[];
+}> {
+  const qs = new URLSearchParams();
+  if (params?.from) qs.set('from', params.from);
+  if (params?.to) qs.set('to', params.to);
+  if (params?.user_id) qs.set('user_id', String(params.user_id));
+  const query = qs.toString();
+  return fetchJson(`/shifts/statement${query ? `?${query}` : ''}`);
 }
 
 export async function startShiftSession(data: {
@@ -399,6 +445,19 @@ export async function updateRoomStatus(roomId: number, status: 'Available' | 'Cl
   });
 }
 
+export async function adjustRoomAc(data: {
+  room_id?: number;
+  admission_id?: number;
+  ac_working?: boolean;
+  ac_days_override?: number | '';
+  ac_adjustment_reason?: string;
+}): Promise<{ success: boolean; message: string }> {
+  return fetchJson('/rooms/adjust-ac', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+}
+
 // Billing API
 export async function getBillingOverview(): Promise<{
   success: boolean;
@@ -439,6 +498,38 @@ export async function recordAdvancePayment(data: {
   collected_by?: number | null;
 }): Promise<{ success: boolean; message: string; invoice_no: string; invoice_id: number }> {
   return fetchJson('/billing/advance', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+}
+
+export async function getHospitalBillTemplate(patientId: number): Promise<{
+  success: boolean;
+  patient: Patient;
+  admission_id: number | null;
+  room_label: string;
+  consultant_label: string;
+  available_advances: number;
+  rows: HospitalBillRow[];
+}> {
+  return fetchJson(`/billing/hospital-template?patient_id=${patientId}`);
+}
+
+export async function createHospitalBill(data: {
+  patient_id: number;
+  admission_id?: number | null;
+  room_label: string;
+  consultant_label: string;
+  rows: HospitalBillRow[];
+  discount: number;
+  apply_advances: boolean;
+  cash_received_now: number;
+  payment_method?: string;
+  notes?: string;
+  shift_session_id?: number | null;
+  collected_by?: number | null;
+}): Promise<{ success: boolean; message: string; invoice: Invoice }> {
+  return fetchJson('/billing/hospital-bill', {
     method: 'POST',
     body: JSON.stringify(data),
   });

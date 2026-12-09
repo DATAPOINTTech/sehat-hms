@@ -355,6 +355,7 @@ function initializeDatabase(PDO $db): void {
 
     ensureUsersAndHR($db);
     ensurePhase1Schema($db);
+    ensurePhase2Schema($db);
 }
 
 /**
@@ -552,6 +553,107 @@ function ensurePhase1Schema(PDO $db): void {
             $bStmt->execute([$b[1], $b[2], $b[3], $b[4], $b[5], $b[6], $b[7], $b[8], $b[9], $b[10], $b[11], $b[12], $b[0]]);
         }
     }
+}
+
+/**
+ * Ensures Phase 2 tables and columns (Room/AC split rates, multi-room stay segments,
+ * 28-item hospital bills, and cash drawer outflows/statement fields) exist on any database.
+ */
+function ensurePhase2Schema(PDO $db): void {
+    // 1. Split Room + A/C Rates & Working Toggle
+    addColumnIfMissing($db, 'rooms', 'room_rate', 'REAL NOT NULL DEFAULT 0');
+    addColumnIfMissing($db, 'rooms', 'ac_rate', 'REAL NOT NULL DEFAULT 0');
+    addColumnIfMissing($db, 'rooms', 'has_ac', 'INTEGER NOT NULL DEFAULT 0');
+    addColumnIfMissing($db, 'rooms', 'ac_working', 'INTEGER NOT NULL DEFAULT 1');
+
+    // Backfill PKR Room/AC rates on existing rooms where room_rate = 0
+    $roomsNeedRate = $db->query("SELECT id, ward_category, daily_rate FROM rooms WHERE room_rate = 0")->fetchAll();
+    if (!empty($roomsNeedRate)) {
+        $rUpd = $db->prepare("UPDATE rooms SET room_rate = ?, ac_rate = ?, has_ac = ?, ac_working = 1, daily_rate = ? WHERE id = ?");
+        foreach ($roomsNeedRate as $r) {
+            $cat = $r['ward_category'];
+            if ($cat === 'General Ward') {
+                $rr = 2500.0; $ar = 0.0; $hasAc = 0;
+            } elseif ($cat === 'Semi-Private') {
+                $rr = 3500.0; $ar = 1500.0; $hasAc = 1;
+            } elseif ($cat === 'Private Room') {
+                $rr = 4000.0; $ar = 4000.0; $hasAc = 1;
+            } elseif ($cat === 'ICU') {
+                $rr = 10000.0; $ar = 4000.0; $hasAc = 1;
+            } else {
+                $rr = max(2500.0, (float)$r['daily_rate']); $ar = 0.0; $hasAc = 0;
+            }
+            $rUpd->execute([$rr, $ar, $hasAc, $rr + $ar, (int)$r['id']]);
+        }
+    }
+
+    // 2. Multi-Room Stay Segments & AC Adjustment History
+    $db->exec("
+        CREATE TABLE IF NOT EXISTS admission_room_stays (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            admission_id INTEGER NOT NULL,
+            room_id INTEGER NOT NULL,
+            room_number TEXT NOT NULL,
+            ward_category TEXT NOT NULL,
+            room_rate REAL NOT NULL,
+            ac_rate REAL NOT NULL DEFAULT 0,
+            ac_days_override INTEGER,
+            ac_adjustment_reason TEXT DEFAULT '',
+            started_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            ended_at TEXT,
+            days_stayed INTEGER DEFAULT 1,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            FOREIGN KEY (admission_id) REFERENCES admissions(id) ON DELETE CASCADE
+        );
+    ");
+
+    // Backfill stay segments for active/existing admissions that have none yet
+    $untrackedAdms = $db->query("
+        SELECT a.id, a.room_id, a.admitted_at, a.discharged_at, a.total_days, a.status,
+               r.room_number, r.ward_category, r.room_rate, r.ac_rate, r.ac_working
+        FROM admissions a
+        JOIN rooms r ON a.room_id = r.id
+        WHERE NOT EXISTS (SELECT 1 FROM admission_room_stays s WHERE s.admission_id = a.id)
+    ")->fetchAll();
+    if (!empty($untrackedAdms)) {
+        $sIns = $db->prepare("
+            INSERT INTO admission_room_stays (
+                admission_id, room_id, room_number, ward_category, room_rate, ac_rate,
+                started_at, ended_at, days_stayed, is_active
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ");
+        foreach ($untrackedAdms as $adm) {
+            $acRate = ((int)$adm['ac_working'] === 1) ? (float)$adm['ac_rate'] : 0.0;
+            $isActive = ($adm['status'] === 'Active') ? 1 : 0;
+            $sIns->execute([
+                (int)$adm['id'],
+                (int)$adm['room_id'],
+                $adm['room_number'],
+                $adm['ward_category'],
+                (float)$adm['room_rate'],
+                $acRate,
+                $adm['admitted_at'],
+                $adm['discharged_at'],
+                max(1, (int)$adm['total_days']),
+                $isActive,
+            ]);
+        }
+    }
+
+    // 3. 28-Item Hospital Bill & Advance Deduction columns
+    addColumnIfMissing($db, 'invoices', 'admission_id', 'INTEGER');
+    addColumnIfMissing($db, 'invoices', 'room_label', "TEXT DEFAULT ''");
+    addColumnIfMissing($db, 'invoices', 'consultant_label', "TEXT DEFAULT ''");
+    addColumnIfMissing($db, 'invoices', 'bill_type', "TEXT DEFAULT 'Standard'");
+    addColumnIfMissing($db, 'invoices', 'advance_deducted', 'REAL DEFAULT 0');
+    addColumnIfMissing($db, 'invoices', 'refund_amount', 'REAL DEFAULT 0');
+    addColumnIfMissing($db, 'invoice_items', 'sort_order', 'INTEGER DEFAULT 0');
+
+    // 4. Cash Ledger Outflows & Statement Columns
+    addColumnIfMissing($db, 'cash_ledger', 'payee_name', "TEXT DEFAULT ''");
+    addColumnIfMissing($db, 'cash_ledger', 'service_category', "TEXT DEFAULT ''");
+    addColumnIfMissing($db, 'cash_ledger', 'comp_crw', 'REAL DEFAULT 0');
+    addColumnIfMissing($db, 'cash_ledger', 'handover_amount', 'REAL DEFAULT 0');
 }
 
 /**
