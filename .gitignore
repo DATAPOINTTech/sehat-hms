@@ -16,6 +16,8 @@ backend/.env
 
 # Local SQLite database (auto-initialized by backend/init_db.php)
 backend/data/*.sqlite*
+data/*.sqlite*
+*.sqlite*
 
 # Logs & OS
 *.log

@@ -81,7 +81,7 @@ export default function BillingCorrectionModal({ invoice, onClose, onCorrected }
                 Billing Correction: {invoice.invoice_no}
               </h3>
               <p className="text-xs text-slate-500">
-                Patient: {invoice.patient_name} ({invoice.mr_no}) • Current Subtotal: ${Number(invoice.subtotal).toFixed(2)}
+                Patient: {invoice.patient_name} ({invoice.mr_no}) • Current Subtotal: Rs. {Number(invoice.subtotal).toLocaleString()}
               </p>
             </div>
           </div>
@@ -104,11 +104,11 @@ export default function BillingCorrectionModal({ invoice, onClose, onCorrected }
                 <div>
                   <span className="font-semibold text-slate-900 dark:text-white">{item.item_description}</span>
                   <span className="text-slate-400 ml-2">
-                    ({item.item_type} • ${Number(item.unit_price).toFixed(2)} × {item.quantity})
+                    ({item.item_type} • Rs. {Number(item.unit_price).toLocaleString()} × {item.quantity})
                   </span>
                 </div>
                 <div className="flex items-center gap-2">
-                  <span className="font-mono font-bold">${Number(item.total_price).toFixed(2)}</span>
+                  <span className="font-mono font-bold">Rs. {Number(item.total_price).toLocaleString()}</span>
                   <button
                     type="button"
                     disabled={saving}

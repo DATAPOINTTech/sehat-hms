@@ -3,7 +3,14 @@
 export interface Patient {
   id: number;
   mr_no: string;
+  ipd_no?: string | null;
+  patient_type?: 'OPD' | 'IPD' | 'EPD' | 'Package Patient' | string;
+  prefix?: string;
   name: string;
+  surname?: string;
+  relation_type?: string;
+  guardian_name?: string;
+  cnic?: string;
   gender: string;
   dob: string;
   phone: string;
@@ -11,7 +18,90 @@ export interface Patient {
   address?: string;
   blood_group?: string;
   emergency_contact?: string;
+  category?: 'Self-Pay' | 'Panel' | string;
+  panel_name?: string;
+  panel_ref_no?: string;
+  consultant_id?: number | null;
+  temp_consultant_name?: string;
+  current_room_no?: string;
+  patient_status?: string;
+  consultant_name?: string;
+  active_room_no?: string;
+  active_admission_id?: number | null;
+  display_consultant?: string;
+  display_room?: string;
   created_at?: string;
+}
+
+export interface PanelItem {
+  id: number;
+  name: string;
+  code?: string;
+  is_active: number;
+}
+
+export interface ShiftSchedule {
+  id: number;
+  shift_name: string;
+  start_time: string;
+  end_time: string;
+  is_active: number;
+  label?: string;
+}
+
+export interface ShiftSession {
+  id: number;
+  user_id: number;
+  full_name?: string;
+  username?: string;
+  role?: string;
+  shift_type: 'Morning' | 'Evening' | 'Night' | 'Overtime' | string;
+  is_overtime: number;
+  overtime_hours: number;
+  overtime_reason?: string;
+  opening_cash: number;
+  expected_cash: number;
+  actual_cash?: number | null;
+  discrepancy?: number | null;
+  handover_to_name?: string;
+  closing_notes?: string;
+  status: 'Open' | 'Closed' | 'Flagged' | 'Resolved';
+  started_at: string;
+  ended_at?: string | null;
+  cash_in?: number;
+  advances_cash?: number;
+  cash_out?: number;
+  refunds_out?: number;
+  payments_out?: number;
+  handover_out?: number;
+  non_cash_in?: number;
+  audit_action?: string;
+  audit_notes?: string;
+  reviewed_by_name?: string;
+  reviewed_at?: string | null;
+  previous_shift_id?: number | null;
+  previous_closing_cash?: number | null;
+  handover_variance?: number | null;
+  handover_status?: 'Matched' | 'Flagged' | 'Resolved' | string;
+}
+
+export interface CashLedgerEntry {
+  id: number;
+  shift_session_id?: number | null;
+  user_id?: number | null;
+  patient_id?: number | null;
+  invoice_id?: number | null;
+  entry_type: string;
+  direction: 'IN' | 'OUT';
+  amount: number;
+  payment_method: string;
+  reference_no?: string;
+  description: string;
+  created_at: string;
+  mr_no?: string;
+  ipd_no?: string;
+  patient_name?: string;
+  staff_name?: string;
 }
 
 export interface Doctor {
@@ -130,11 +220,35 @@ export interface LabOrder {
   doctor_name?: string;
 }
 
+export interface RoomStaySegment {
+  id: number;
+  admission_id: number;
+  room_id: number;
+  room_number: string;
+  ward_category: string;
+  room_rate: number;
+  ac_rate: number;
+  ac_days_override?: number | null;
+  ac_adjustment_reason?: string;
+  started_at: string;
+  ended_at?: string | null;
+  days_stayed: number;
+  is_active: number;
+  computed_days?: number;
+  computed_ac_days?: number;
+  room_charges?: number;
+  ac_charges?: number;
+}
+
 export interface Room {
   id: number;
   room_number: string;
   ward_category: 'General Ward' | 'Semi-Private' | 'Private Room' | 'ICU';
   daily_rate: number;
+  room_rate?: number;
+  ac_rate?: number;
+  has_ac?: number;
+  ac_working?: number;
   status: 'Available' | 'Occupied' | 'Cleaning';
   current_admission_id?: number | null;
   admission_id?: number | null;
@@ -142,12 +256,18 @@ export interface Room {
   diagnosis?: string | null;
   patient_id?: number | null;
   mr_no?: string | null;
+  ipd_no?: string | null;
   patient_name?: string | null;
+  patient_surname?: string | null;
   gender?: string | null;
   phone?: string | null;
   doctor_name?: string | null;
+  temp_consultant_name?: string | null;
   current_stay_days?: number;
   accumulated_room_charges?: number;
+  accumulated_base_room_charges?: number;
+  accumulated_ac_charges?: number;
+  stays?: RoomStaySegment[];
 }
 
 export interface Admission {
@@ -184,19 +304,52 @@ export interface Invoice {
   id: number;
   invoice_no: string;
   patient_id: number;
+  admission_id?: number | null;
+  room_label?: string;
+  consultant_label?: string;
+  bill_type?: string;
   subtotal: number;
   discount: number;
   tax: number;
   total_amount: number;
+  advance_deducted?: number;
   paid_amount: number;
+  refund_amount?: number;
   payment_status: 'Unpaid' | 'Partial' | 'Paid';
   payment_method: string;
   notes?: string;
   created_at: string;
   mr_no?: string;
+  ipd_no?: string;
+  prefix?: string;
   patient_name?: string;
+  patient_surname?: string;
   patient_phone?: string;
   items?: InvoiceItem[];
+}
+
+export interface CashStatementRow {
+  s_no: number;
+  ref_no: string;
+  receipt_date: string;
+  service: string;
+  entry_type: string;
+  cash: number;
+  credit_card: number;
+  refund: number;
+  payment: number;
+  comp_crw: number;
+  hand_over: number;
+  cash_in_hand: number;
+  user: string;
+  staff_name: string;
+}
+
+export interface HospitalBillRow {
+  description: string;
+  rate: number;
+  quantity: number;
+  amount?: number;
 }
 
 export type PermissionKey =
