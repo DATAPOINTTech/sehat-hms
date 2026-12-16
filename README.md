@@ -41,6 +41,9 @@
 
 ```
 sehat-app/
+├── package.json                # Root-level development/build commands
+├── scripts/
+│   └── dev.js                  # Starts and stops the API and frontend together
 ├── backend/
 │   ├── config/
 │   │   ├── config.php            # Environment loader & config
@@ -97,42 +100,19 @@ sehat-app/
 
 ---
 
-### Step 1: Start the PHP Backend API (Port 8000)
-
-Open a terminal in the root directory:
+### Start the complete application from the repository root
 
 ```bash
-# Navigate to backend and copy environment file
-cd backend
-cp .env.example .env
+# Install the frontend dependencies (once)
+npm run install:frontend
 
-# Initialize and seed SQLite database (auto-initializes on first run)
-php init_db.php
-
-# Start the PHP built-in REST API server
-php -S localhost:8000
-```
-
-> **API Health Check:** Open [http://localhost:8000/api/health](http://localhost:8000/api/health) to verify SQLite connection and Cloudflare R2 status.
-
----
-
-### Step 2: Start the Next.js Frontend (Port 3000)
-
-In a new terminal window:
-
-```bash
-# Navigate to frontend
-cd frontend
-
-# Install dependencies (if not already installed)
-npm install
-
-# Start Next.js development server
+# Start the PHP API and Next.js frontend together
 npm run dev
 ```
 
-Open your browser at **[http://localhost:3000](http://localhost:3000)**.
+The frontend is at **[http://localhost:3000](http://localhost:3000)** and the API health check is at **[http://localhost:8000/api/health](http://localhost:8000/api/health)**. Press `Ctrl+C` to stop both services. The PHP API continues to initialize SQLite automatically on first use; the local database remains at `backend/data/hms.sqlite` and uses WAL journaling.
+
+The services remain in their `frontend/` and `backend/` folders, but can now be installed, started, built, and linted from the repository root. To run the API separately, start the PHP server with `backend/` as its working directory so the existing relative SQLite configuration remains correct.
 
 ---
 
