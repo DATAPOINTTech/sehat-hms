@@ -1,6 +1,6 @@
 # SEHAT - Hospital Management System (HMS)
 
-> A modern, centralized **Quick-Demo Hospital Management System** built with **Next.js (React, TypeScript, Tailwind CSS)**, a lightweight **PHP 8+ REST API**, **SQLite** database, and **Cloudflare R2** document storage (with zero-config local fallback).
+> A modern, centralized **Quick-Demo Hospital Management System** built with **Next.js (React, TypeScript, Tailwind CSS)**, a **PHP 8+ REST API**, local **SQLite** or optional **Cloudflare D1** database, and **Cloudflare R2** document storage.
 
 ---
 
@@ -218,3 +218,9 @@ The database comes pre-seeded with realistic clinical data:
      * Automatically generates room tariff invoice under the patient's MR No!
 7. **Waiting Room TV Display:**
    * Click **"TV View"** in the navbar or open `/queue-display` in a separate window to view the clinic screen.
+
+---
+
+## ☁️ Cloudflare D1 and Vercel
+
+You can keep the complete PHP API on Vercel and connect it to D1 using the setup in [backend/cloudflare/README.md](backend/cloudflare/README.md). The separate Cloudflare Worker is still in progress and does not support all API routes yet. Review the production safety warning before using real patient data.

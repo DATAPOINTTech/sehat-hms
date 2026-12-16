@@ -1,0 +1,19 @@
+{
+  "name": "sehat-hms-cloudflare-api",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "types": "wrangler types",
+    "db:create": "wrangler d1 create sehat-hms",
+    "db:migrate:local": "wrangler d1 migrations apply sehat-hms --local",
+    "db:migrate:remote": "wrangler d1 migrations apply sehat-hms --remote"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250705.0",
+    "typescript": "^5.8.3",
+    "wrangler": "^4.0.0"
+  }
+}

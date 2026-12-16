@@ -1,0 +1,17 @@
+name = "sehat-hms-api"
+main = "src/index.ts"
+compatibility_date = "2026-12-16"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "sehat-hms"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[vars]
+APP_ENV = "development"
+
+# Add this binding after creating the Cloudflare R2 bucket:
+# [[r2_buckets]]
+# binding = "REPORTS_BUCKET"
+# bucket_name = "sehat-reports"

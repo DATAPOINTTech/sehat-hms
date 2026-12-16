@@ -91,7 +91,7 @@ switch ($resource) {
         $r2 = new R2Service();
         echo json_encode([
             'status' => 'healthy',
-            'database' => 'SQLite Connected',
+            'database' => Database::isUsingD1() ? 'Cloudflare D1 Connected' : 'SQLite Connected',
             'storage' => $r2->getStorageType(),
             'is_r2_configured' => $r2->isR2Configured(),
             'timestamp' => date('Y-m-d H:i:s')

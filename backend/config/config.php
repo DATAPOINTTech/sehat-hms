@@ -44,6 +44,11 @@ return [
     'db_path' => env('DB_PATH', $defaultDb),
     'upload_dir' => $defaultUpload,
     'base_url' => $defaultBaseUrl,
+    'd1' => [
+        'account_id' => env('D1_ACCOUNT_ID', ''),
+        'database_id' => env('D1_DATABASE_ID', ''),
+        'api_token' => env('D1_API_TOKEN', ''),
+    ],
     'r2' => [
         'account_id' => env('R2_ACCOUNT_ID', ''),
         'access_key' => env('R2_ACCESS_KEY_ID', ''),

@@ -67,6 +67,8 @@ export default function ReceptionDeskPage() {
 
   // Patient Register & Search State
   const [patientsList, setPatientsList] = useState<Patient[]>([]);
+  const [patientsLoading, setPatientsLoading] = useState(true);
+  const [patientsError, setPatientsError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState('All');
   const [categoryFilter, setCategoryFilter] = useState('All');
@@ -141,6 +143,8 @@ export default function ReceptionDeskPage() {
   }, [user?.id, isAdmin]);
 
   const loadPatients = useCallback(async () => {
+    setPatientsLoading(true);
+    setPatientsError(null);
     try {
       const res = await getPatients(searchQuery.trim() || undefined, {
         type: typeFilter,
@@ -149,6 +153,9 @@ export default function ReceptionDeskPage() {
       setPatientsList(res.patients || []);
     } catch (e) {
       console.error('Patients load error:', e);
+      setPatientsError('Could not load patients. Please check the connection and try again.');
+    } finally {
+      setPatientsLoading(false);
     }
   }, [searchQuery, typeFilter, categoryFilter]);
 
@@ -693,7 +700,7 @@ export default function ReceptionDeskPage() {
               }`}
             >
               <FileSpreadsheet className="w-4 h-4" />
-              Hospital Patient Register ({patientsList.length})
+              Hospital Patient Register ({patientsLoading && patientsList.length === 0 ? '...' : patientsList.length})
             </button>
             <button
               onClick={() => setActiveTab('queue')}
@@ -777,110 +784,136 @@ export default function ReceptionDeskPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
-                  {patientsList.length === 0 ? (
+                  {patientsLoading && patientsList.length === 0 ? (
+                    <tr>
+                      <td colSpan={10} className="py-12 text-center text-slate-400">
+                        <span className="inline-flex items-center gap-2">
+                          <RefreshCw className="w-4 h-4 animate-spin" />
+                          Loading patients...
+                        </span>
+                      </td>
+                    </tr>
+                  ) : null}
+                  {!patientsLoading && patientsError && patientsList.length === 0 ? (
+                    <tr>
+                      <td colSpan={10} className="py-12 text-center text-rose-500">
+                        {patientsError}
+                      </td>
+                    </tr>
+                  ) : null}
+                  {!patientsLoading && !patientsError && patientsList.length === 0 ? (
                     <tr>
                       <td colSpan={10} className="py-12 text-center text-slate-400">
                         No patients found matching your search or filter.
                       </td>
                     </tr>
-                  ) : (
-                    patientsList.map((p) => (
-                      <tr key={p.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition">
-                        <td className="px-4 py-3 whitespace-nowrap">
-                          {p.ipd_no ? (
-                            <span className="font-mono font-bold text-indigo-700 dark:text-indigo-300 block">
-                              {p.ipd_no}
-                            </span>
-                          ) : null}
-                          <span className="font-mono text-[11px] text-blue-600 dark:text-blue-400">{p.mr_no}</span>
-                        </td>
-                        <td className="px-3 py-3 text-slate-600 dark:text-slate-300">{p.prefix || 'Mr.'}</td>
-                        <td className="px-3 py-3">
-                          <button
-                            onClick={() => setSelectedPatientId(p.id)}
-                            className="font-bold text-slate-900 dark:text-white hover:text-blue-600 text-left"
-                          >
-                            {p.name}
-                          </button>
-                          <div className="text-[10px] text-slate-400 font-mono">
-                            {p.phone}{p.cnic ? ` • ${p.cnic}` : ''}
-                          </div>
-                        </td>
-                        <td className="px-3 py-3 text-slate-600 dark:text-slate-300">
-                          {p.guardian_name ? (
-                            <span>
-                              <strong className="text-[10px] text-slate-400 mr-1">{p.relation_type || 'S/o'}</strong>
-                              {p.guardian_name}
-                            </span>
-                          ) : (
-                            <span className="text-slate-400">—</span>
-                          )}
-                        </td>
-                        <td className="px-3 py-3 font-medium text-slate-800 dark:text-slate-200">{p.surname || '—'}</td>
-                        <td className="px-3 py-3 font-mono font-semibold text-slate-700 dark:text-slate-300">
-                          {p.display_room || '—'}
-                        </td>
-                        <td className="px-3 py-3">
-                          <span className="font-medium text-slate-800 dark:text-slate-200">
-                            {p.display_consultant || '—'}
+                  ) : null}
+                  {patientsLoading && patientsList.length > 0 ? (
+                    <tr>
+                      <td colSpan={10} className="py-2 text-center text-slate-400">
+                        <span className="inline-flex items-center gap-2">
+                          <RefreshCw className="w-3 h-3 animate-spin" />
+                          Updating patient list...
+                        </span>
+                      </td>
+                    </tr>
+                  ) : null}
+                  {patientsList.map((p) => (
+                    <tr key={p.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition">
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        {p.ipd_no ? (
+                          <span className="font-mono font-bold text-indigo-700 dark:text-indigo-300 block">
+                            {p.ipd_no}
                           </span>
-                          {p.temp_consultant_name && (
-                            <span className="ml-1 text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-semibold">
-                              Temp
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-3 py-3 whitespace-nowrap">
-                          <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
-                            p.patient_status === 'Admitted'
-                              ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-300'
-                              : p.patient_status === 'Emergency'
-                              ? 'bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-300'
-                              : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300'
-                          }`}>
-                            {p.patient_status || 'Registered'}
+                        ) : null}
+                        <span className="font-mono text-[11px] text-blue-600 dark:text-blue-400">{p.mr_no}</span>
+                      </td>
+                      <td className="px-3 py-3 text-slate-600 dark:text-slate-300">{p.prefix || 'Mr.'}</td>
+                      <td className="px-3 py-3">
+                        <button
+                          onClick={() => setSelectedPatientId(p.id)}
+                          className="font-bold text-slate-900 dark:text-white hover:text-blue-600 text-left"
+                        >
+                          {p.name}
+                        </button>
+                        <div className="text-[10px] text-slate-400 font-mono">
+                          {p.phone}{p.cnic ? ` • ${p.cnic}` : ''}
+                        </div>
+                      </td>
+                      <td className="px-3 py-3 text-slate-600 dark:text-slate-300">
+                        {p.guardian_name ? (
+                          <span>
+                            <strong className="text-[10px] text-slate-400 mr-1">{p.relation_type || 'S/o'}</strong>
+                            {p.guardian_name}
                           </span>
-                        </td>
-                        <td className="px-3 py-3">
-                          <span className="font-semibold text-slate-700 dark:text-slate-300 block">
-                            {p.patient_type || 'OPD'}
+                        ) : (
+                          <span className="text-slate-400">—</span>
+                        )}
+                      </td>
+                      <td className="px-3 py-3 font-medium text-slate-800 dark:text-slate-200">{p.surname || '—'}</td>
+                      <td className="px-3 py-3 font-mono font-semibold text-slate-700 dark:text-slate-300">
+                        {p.display_room || '—'}
+                      </td>
+                      <td className="px-3 py-3">
+                        <span className="font-medium text-slate-800 dark:text-slate-200">
+                          {p.display_consultant || '—'}
+                        </span>
+                        {p.temp_consultant_name && (
+                          <span className="ml-1 text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-semibold">
+                            Temp
                           </span>
-                          {p.category === 'Panel' && p.panel_name ? (
-                            <span className="text-[10px] text-emerald-700 dark:text-emerald-400 font-bold">
-                              {p.panel_name}
-                            </span>
-                          ) : (
-                            <span className="text-[10px] text-slate-400">Self-Pay</span>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 text-right whitespace-nowrap space-x-1.5">
-                          <button
-                            onClick={() => {
-                              if (!activeShift && !isAdmin) {
-                                setIsStartShiftOpen(true);
-                                return;
-                              }
-                              setAdvancePatient(p);
-                            }}
-                            title={activeShift || isAdmin ? 'Record Advance Payment' : 'Start your shift first to record advance'}
-                            className={`px-2 py-1 text-[11px] font-bold border rounded-lg transition ${
-                              activeShift || isAdmin
-                                ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100'
-                                : 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 cursor-not-allowed'
-                            }`}
-                          >
-                            + Advance
-                          </button>
-                          <button
-                            onClick={() => setSelectedPatientId(p.id)}
-                            className="px-2.5 py-1 text-[11px] font-bold bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-800 rounded-lg hover:bg-blue-100"
-                          >
-                            View Details
-                          </button>
-                        </td>
-                      </tr>
-                    ))
-                  )}
+                        )}
+                      </td>
+                      <td className="px-3 py-3 whitespace-nowrap">
+                        <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                          p.patient_status === 'Admitted'
+                            ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-300'
+                            : p.patient_status === 'Emergency'
+                            ? 'bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-300'
+                            : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300'
+                        }`}>
+                          {p.patient_status || 'Registered'}
+                        </span>
+                      </td>
+                      <td className="px-3 py-3">
+                        <span className="font-semibold text-slate-700 dark:text-slate-300 block">
+                          {p.patient_type || 'OPD'}
+                        </span>
+                        {p.category === 'Panel' && p.panel_name ? (
+                          <span className="text-[10px] text-emerald-700 dark:text-emerald-400 font-bold">
+                            {p.panel_name}
+                          </span>
+                        ) : (
+                          <span className="text-[10px] text-slate-400">Self-Pay</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap space-x-1.5">
+                        <button
+                          onClick={() => {
+                            if (!activeShift && !isAdmin) {
+                              setIsStartShiftOpen(true);
+                              return;
+                            }
+                            setAdvancePatient(p);
+                          }}
+                          title={activeShift || isAdmin ? 'Record Advance Payment' : 'Start your shift first to record advance'}
+                          className={`px-2 py-1 text-[11px] font-bold border rounded-lg transition ${
+                            activeShift || isAdmin
+                              ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100'
+                              : 'bg-slate-100 dark:bg-slate-800 text-slate-400 border-slate-200 dark:border-slate-700 cursor-not-allowed'
+                          }`}
+                        >
+                          + Advance
+                        </button>
+                        <button
+                          onClick={() => setSelectedPatientId(p.id)}
+                          className="px-2.5 py-1 text-[11px] font-bold bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-800 rounded-lg hover:bg-blue-100"
+                        >
+                          View Details
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>

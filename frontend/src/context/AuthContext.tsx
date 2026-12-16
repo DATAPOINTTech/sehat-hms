@@ -1,7 +1,7 @@
 // frontend/src/context/AuthContext.tsx
 'use client';
 
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { StaffUser, PermissionKey } from '@/lib/types';
 import { loginStaff, getMe } from '@/lib/api';
 
@@ -32,43 +32,64 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [token, setToken] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
-  const refreshUser = async () => {
-    const savedToken = localStorage.getItem('sehat_token');
-    if (!savedToken) {
-      setUser(null);
-      setToken(null);
-      setLoading(false);
-      return;
-    }
-
+  const refreshUser = useCallback(async () => {
     try {
+      const savedToken = localStorage.getItem('sehat_token');
+      if (!savedToken) {
+        setUser(null);
+        setToken(null);
+        return;
+      }
+
       const res = await getMe(savedToken);
       setUser(res.user);
       setToken(savedToken);
       localStorage.setItem('sehat_user', JSON.stringify(res.user));
     } catch {
-      localStorage.removeItem('sehat_token');
-      localStorage.removeItem('sehat_user');
+      try {
+        localStorage.removeItem('sehat_token');
+        localStorage.removeItem('sehat_user');
+      } catch {
+        // Storage can be unavailable in private or restricted browser modes.
+      }
       setUser(null);
       setToken(null);
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    const savedUser = localStorage.getItem('sehat_user');
-    const savedToken = localStorage.getItem('sehat_token');
-    if (savedUser && savedToken) {
+    let active = true;
+    const initializeSession = async () => {
+      await Promise.resolve();
       try {
-        setUser(JSON.parse(savedUser));
-        setToken(savedToken);
+        const savedUser = localStorage.getItem('sehat_user');
+        const savedToken = localStorage.getItem('sehat_token');
+        if (savedUser && savedToken) {
+          try {
+            const parsedUser = JSON.parse(savedUser) as StaffUser;
+            if (active) {
+              setUser(parsedUser);
+              setToken(savedToken);
+              // Show the saved session immediately while the server checks it.
+              setLoading(false);
+            }
+          } catch {
+            // The server check below can still restore the session from its token.
+          }
+        }
       } catch {
-        // ignore parse error
+        // Continue to refreshUser; it also handles unavailable browser storage.
       }
-    }
-    refreshUser();
-  }, []);
+      if (active) await refreshUser();
+    };
+
+    void initializeSession();
+    return () => {
+      active = false;
+    };
+  }, [refreshUser]);
 
   const login = async (username: string, password: string): Promise<StaffUser> => {
     const res = await loginStaff(username, password);

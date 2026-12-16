@@ -464,11 +464,13 @@ export default function PatientProfileModal({ patientId, onClose, onUpdate }: Pa
                       </p>
                     </div>
                     <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50">
-                      <p className="text-xs text-slate-500 uppercase tracking-wider font-semibold">Account Balance</p>
+                      <p className="text-xs text-slate-500 uppercase tracking-wider font-semibold">Balance Due</p>
                       <p className={`text-xl font-bold mt-1 ${balanceDue > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600'}`}>
                         Rs. {balanceDue.toLocaleString()}
                       </p>
-                      <p className="text-xs text-slate-500 mt-1">Total Billed: Rs. {totalBilled.toLocaleString()}</p>
+                      <p className="text-xs text-slate-500 mt-1">
+                        Billed: Rs. {totalBilled.toLocaleString()} • Paid: Rs. {totalPaid.toLocaleString()}
+                      </p>
                     </div>
                   </div>
 

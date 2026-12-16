@@ -50,6 +50,7 @@ export default function Navbar({ onRefresh }: NavbarProps) {
   const [registeredResult, setRegisteredResult] = useState<any | null>(null);
   const [activeShift, setActiveShift] = useState<ShiftSession | null>(null);
   const [checkingShift, setCheckingShift] = useState(false);
+  const [checkingLogout, setCheckingLogout] = useState(false);
 
   const openQuickRegister = () => {
     setRegisteredResult(null);
@@ -106,7 +107,31 @@ export default function Navbar({ onRefresh }: NavbarProps) {
     }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    if (checkingLogout) return;
+    setCheckingLogout(true);
+
+    try {
+      if (user?.id) {
+        const { active_shift: openShift } = await getActiveShift(user.id);
+        if (
+          openShift &&
+          !window.confirm(
+            'Your cash shift is still open. Logging out will not close it, so it will still be open when you log in again. To finish it, cancel and use Close Shift first. Log out anyway?'
+          )
+        ) {
+          return;
+        }
+      }
+    } catch (error) {
+      console.error('Could not check the active shift before logout:', error);
+      if (!window.confirm('Could not check your shift. Do you still want to log out?')) {
+        return;
+      }
+    } finally {
+      setCheckingLogout(false);
+    }
+
     logout();
     router.push('/login');
   };
@@ -161,11 +186,12 @@ export default function Navbar({ onRefresh }: NavbarProps) {
                   </div>
                   <button
                     onClick={handleLogout}
-                    title="Logout / Switch User"
+                    disabled={checkingLogout}
+                    title={checkingLogout ? 'Checking active shift...' : 'Logout / Switch User'}
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold border border-slate-300 dark:border-slate-700 hover:bg-red-50 dark:hover:bg-red-950/30 hover:text-red-600 hover:border-red-300 rounded-xl transition text-slate-700 dark:text-slate-300"
                   >
                     <LogOut className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Logout</span>
+                    <span className="hidden sm:inline">{checkingLogout ? 'Checking...' : 'Logout'}</span>
                   </button>
                 </div>
               ) : pathname !== '/login' ? (

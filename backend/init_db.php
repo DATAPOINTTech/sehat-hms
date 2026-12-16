@@ -373,6 +373,31 @@ function addColumnIfMissing(PDO $db, string $table, string $column, string $defi
  * Temporary Consultant, Shift Sessions, Cash Ledger) exist on any database.
  */
 function ensurePhase1Schema(PDO $db): void {
+    // One-time permission migration: receptionists may use the billing desk.
+    // Keep individual logins so each payment is still linked to the staff member.
+    $db->exec("CREATE TABLE IF NOT EXISTS app_migrations (
+        version TEXT PRIMARY KEY,
+        applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )");
+    $permissionMigration = '2026-12-receptionists-billing';
+    $migrationCheck = $db->prepare('SELECT version FROM app_migrations WHERE version = ?');
+    $migrationCheck->execute([$permissionMigration]);
+    if (!$migrationCheck->fetchColumn()) {
+        $receptionists = $db->query("SELECT id, permissions FROM users WHERE LOWER(role) = 'receptionist'")->fetchAll();
+        $permissionUpdate = $db->prepare('UPDATE users SET permissions = ? WHERE id = ?');
+        foreach ($receptionists as $receptionist) {
+            $permissions = json_decode($receptionist['permissions'] ?? '[]', true);
+            if (!is_array($permissions)) {
+                $permissions = [];
+            }
+            if (!in_array('billing', $permissions, true)) {
+                $permissions[] = 'billing';
+                $permissionUpdate->execute([json_encode(array_values($permissions)), (int)$receptionist['id']]);
+            }
+        }
+        $db->prepare('INSERT OR IGNORE INTO app_migrations (version) VALUES (?)')->execute([$permissionMigration]);
+    }
+
     // 1. Patient columns matching hospital register + CNIC + Panel + Temp Doctor
     addColumnIfMissing($db, 'patients', 'ipd_no', 'TEXT');
     addColumnIfMissing($db, 'patients', 'patient_type', "TEXT DEFAULT 'OPD'");
@@ -393,31 +418,6 @@ function ensurePhase1Schema(PDO $db): void {
     addColumnIfMissing($db, 'invoices', 'shift_session_id', 'INTEGER');
     addColumnIfMissing($db, 'invoices', 'collected_by', 'INTEGER');
     addColumnIfMissing($db, 'admissions', 'temp_consultant_name', "TEXT DEFAULT ''");
-    addColumnIfMissing($db, 'shift_sessions', 'audit_action', "TEXT DEFAULT ''");
-    addColumnIfMissing($db, 'shift_sessions', 'audit_notes', "TEXT DEFAULT ''");
-    addColumnIfMissing($db, 'shift_sessions', 'reviewed_by_name', "TEXT DEFAULT ''");
-    addColumnIfMissing($db, 'shift_sessions', 'reviewed_at', 'TEXT');
-    addColumnIfMissing($db, 'shift_sessions', 'previous_shift_id', 'INTEGER');
-    addColumnIfMissing($db, 'shift_sessions', 'previous_closing_cash', 'REAL');
-    addColumnIfMissing($db, 'shift_sessions', 'handover_variance', 'REAL DEFAULT 0');
-    addColumnIfMissing($db, 'shift_sessions', 'handover_status', "TEXT DEFAULT 'Matched'");
-
-    // Backfill handover variance on any currently Open shift that hasn't been linked yet
-    $openUnlinked = $db->query("SELECT id, opening_cash FROM shift_sessions WHERE status = 'Open' AND previous_shift_id IS NULL")->fetchAll();
-    foreach ($openUnlinked as $os) {
-        $prevStmt = $db->prepare("SELECT id, actual_cash FROM shift_sessions WHERE id < ? AND status != 'Open' ORDER BY id DESC LIMIT 1");
-        $prevStmt->execute([(int)$os['id']]);
-        $prev = $prevStmt->fetch();
-        if ($prev && $prev['actual_cash'] !== null) {
-            $variance = (float)$os['opening_cash'] - (float)$prev['actual_cash'];
-            $hStatus = (abs($variance) > 0.5) ? 'Flagged' : 'Matched';
-            $db->prepare("
-                UPDATE shift_sessions
-                SET previous_shift_id = ?, previous_closing_cash = ?, handover_variance = ?, handover_status = ?
-                WHERE id = ?
-            ")->execute([(int)$prev['id'], (float)$prev['actual_cash'], $variance, $hStatus, (int)$os['id']]);
-        }
-    }
 
     // 3. Approved Hospital Panels
     $db->exec("
@@ -470,6 +470,32 @@ function ensurePhase1Schema(PDO $db): void {
             FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
         );
     ");
+
+    addColumnIfMissing($db, 'shift_sessions', 'audit_action', "TEXT DEFAULT ''");
+    addColumnIfMissing($db, 'shift_sessions', 'audit_notes', "TEXT DEFAULT ''");
+    addColumnIfMissing($db, 'shift_sessions', 'reviewed_by_name', "TEXT DEFAULT ''");
+    addColumnIfMissing($db, 'shift_sessions', 'reviewed_at', 'TEXT');
+    addColumnIfMissing($db, 'shift_sessions', 'previous_shift_id', 'INTEGER');
+    addColumnIfMissing($db, 'shift_sessions', 'previous_closing_cash', 'REAL');
+    addColumnIfMissing($db, 'shift_sessions', 'handover_variance', 'REAL DEFAULT 0');
+    addColumnIfMissing($db, 'shift_sessions', 'handover_status', "TEXT DEFAULT 'Matched'");
+
+    // Backfill handover variance on any currently Open shift that hasn't been linked yet
+    $openUnlinked = $db->query("SELECT id, opening_cash FROM shift_sessions WHERE status = 'Open' AND previous_shift_id IS NULL")->fetchAll();
+    foreach ($openUnlinked as $os) {
+        $prevStmt = $db->prepare("SELECT id, actual_cash FROM shift_sessions WHERE id < ? AND status != 'Open' ORDER BY id DESC LIMIT 1");
+        $prevStmt->execute([(int)$os['id']]);
+        $prev = $prevStmt->fetch();
+        if ($prev && $prev['actual_cash'] !== null) {
+            $variance = (float)$os['opening_cash'] - (float)$prev['actual_cash'];
+            $hStatus = (abs($variance) > 0.5) ? 'Flagged' : 'Matched';
+            $db->prepare("
+                UPDATE shift_sessions
+                SET previous_shift_id = ?, previous_closing_cash = ?, handover_variance = ?, handover_status = ?
+                WHERE id = ?
+            ")->execute([(int)$prev['id'], (float)$prev['actual_cash'], $variance, $hStatus, (int)$os['id']]);
+        }
+    }
 
     // 5. Immutable Shift Cash Ledger
     $db->exec("
@@ -694,7 +720,7 @@ function ensureUsersAndHR(PDO $db): void {
         [
             'reception', $defaultHash, 'Aisha Raza', 'Receptionist', 'Front Desk & OPD',
             'reception@sehat.hospital', '+1-555-0101', 'Morning (08:00 AM - 04:00 PM)', 3200.00, 'Active',
-            json_encode(['reception', 'admission', 'queue_display']), null
+            json_encode(['reception', 'admission', 'billing', 'queue_display']), null
         ],
         [
             'amir', $defaultHash, 'Amir Ali', 'Receptionist', 'Front Desk & OPD',
