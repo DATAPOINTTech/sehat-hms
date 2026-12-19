@@ -14,7 +14,8 @@ interface CashStatementModalProps {
 }
 
 export default function CashStatementModal({ isOpen, onClose, defaultUserId = '' }: CashStatementModalProps) {
-  const today = new Date().toISOString().split('T')[0];
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   const [fromDate, setFromDate] = useState(today);
   const [toDate, setToDate] = useState(today);
   const [userId, setUserId] = useState<string>(defaultUserId ? String(defaultUserId) : '');

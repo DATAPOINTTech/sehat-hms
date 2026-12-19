@@ -63,9 +63,39 @@ function computeShiftDrawerMetrics(PDO $db, int $shiftId, float $openingCash): a
 }
 
 /**
+ * Automatically closes & flags any unclosed shifts from previous local days (PKT, UTC+5)
+ * so a new day always starts fresh without carrying over yesterday's open drawer.
+ */
+function autoCloseStalePreviousDayShifts(PDO $db): void {
+    $stale = $db->query("
+        SELECT id, opening_cash, closing_notes
+        FROM shift_sessions
+        WHERE status = 'Open'
+          AND date(started_at, '+5 hours') < date('now', '+5 hours')
+    ")->fetchAll();
+
+    foreach ($stale as $s) {
+        $shiftId = (int)$s['id'];
+        $metrics = computeShiftDrawerMetrics($db, $shiftId, (float)$s['opening_cash']);
+        $expectedCash = $metrics['expected_cash'];
+        $existingNotes = trim($s['closing_notes'] ?? '');
+        $autoNote = 'Auto-flagged: unclosed shift from previous day (daily reset)';
+        $notes = $existingNotes !== '' ? "{$existingNotes} | {$autoNote}" : $autoNote;
+
+        $uStmt = $db->prepare("
+            UPDATE shift_sessions
+            SET expected_cash = ?, status = 'Flagged', closing_notes = ?, ended_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND status = 'Open'
+        ");
+        $uStmt->execute([$expectedCash, $notes, $shiftId]);
+    }
+}
+
+/**
  * Helper to find currently open shift for a user (or latest open shift).
  */
 function findOpenShiftForUser(PDO $db, ?int $userId): ?array {
+    autoCloseStalePreviousDayShifts($db);
     if ($userId) {
         $stmt = $db->prepare("SELECT * FROM shift_sessions WHERE user_id = ? AND status = 'Open' ORDER BY id DESC LIMIT 1");
         $stmt->execute([$userId]);
@@ -173,39 +203,71 @@ function handleShiftsRoutes(PDO $db, string $method, array $uriParts, ?string $q
             $to = trim($queryParams['to'] ?? date('Y-m-d'));
             $filterUserId = isset($queryParams['user_id']) && $queryParams['user_id'] !== '' ? (int)$queryParams['user_id'] : 0;
 
-            // Compute running cash-in-hand opening balance prior to $from
+            // Use the latest shift cash count/opening float before the report date as
+            // a checkpoint, then apply cash ledger movements since that checkpoint.
+            $checkpointSql = "
+                SELECT
+                    CASE
+                        WHEN status != 'Open' AND ended_at IS NOT NULL AND date(ended_at) < ?
+                        THEN COALESCE(actual_cash, expected_cash, opening_cash, 0)
+                        ELSE opening_cash
+                    END AS cash_balance,
+                    CASE
+                        WHEN status != 'Open' AND ended_at IS NOT NULL AND date(ended_at) < ?
+                        THEN ended_at
+                        ELSE started_at
+                    END AS checkpoint_at
+                FROM shift_sessions
+                WHERE date(started_at) < ?
+            ";
+            $checkpointParams = [$from, $from, $from];
+            if ($filterUserId > 0) {
+                $checkpointSql .= " AND user_id = ?";
+                $checkpointParams[] = $filterUserId;
+            }
+            $checkpointSql .= " ORDER BY datetime(checkpoint_at) DESC, id DESC LIMIT 1";
+            $checkpointStmt = $db->prepare($checkpointSql);
+            $checkpointStmt->execute($checkpointParams);
+            $checkpoint = $checkpointStmt->fetch() ?: null;
+
+            $openingBalance = $checkpoint ? (float)($checkpoint['cash_balance'] ?? 0) : 0.0;
             $preSql = "
                 SELECT direction, payment_method, amount
                 FROM cash_ledger
                 WHERE date(created_at) < ?
             ";
             $preParams = [$from];
+            if ($checkpoint) {
+                $preSql .= " AND datetime(created_at) > datetime(?)";
+                $preParams[] = $checkpoint['checkpoint_at'];
+            }
             if ($filterUserId > 0) {
                 $preSql .= " AND user_id = ?";
                 $preParams[] = $filterUserId;
             }
             $preStmt = $db->prepare($preSql);
             $preStmt->execute($preParams);
-            $openingBalance = 0.0;
             foreach ($preStmt->fetchAll() as $pr) {
                 $isCash = str_contains(strtolower($pr['payment_method'] ?? 'Cash'), 'cash');
                 if (!$isCash) continue;
                 $openingBalance += ($pr['direction'] === 'IN') ? (float)$pr['amount'] : -(float)$pr['amount'];
             }
 
-            // Include initial shift float if no prior ledger rows existed before $from
-            $firstShiftSql = "SELECT COALESCE(opening_cash, 0) FROM shift_sessions WHERE date(started_at) >= ? AND date(started_at) <= ?";
-            $fsParams = [$from, $to];
-            if ($filterUserId > 0) {
-                $firstShiftSql .= " AND user_id = ?";
-                $fsParams[] = $filterUserId;
-            }
-            $firstShiftSql .= " ORDER BY id ASC LIMIT 1";
-            $fsStmt = $db->prepare($firstShiftSql);
-            $fsStmt->execute($fsParams);
-            $firstOpening = $fsStmt->fetchColumn();
-            if ($firstOpening !== false && $openingBalance == 0.0) {
-                $openingBalance = (float)$firstOpening;
+            // If no earlier shift exists, use the first shift float in the report range.
+            if (!$checkpoint) {
+                $firstShiftSql = "SELECT COALESCE(opening_cash, 0) FROM shift_sessions WHERE date(started_at) >= ? AND date(started_at) <= ?";
+                $fsParams = [$from, $to];
+                if ($filterUserId > 0) {
+                    $firstShiftSql .= " AND user_id = ?";
+                    $fsParams[] = $filterUserId;
+                }
+                $firstShiftSql .= " ORDER BY datetime(started_at) ASC, id ASC LIMIT 1";
+                $fsStmt = $db->prepare($firstShiftSql);
+                $fsStmt->execute($fsParams);
+                $firstOpening = $fsStmt->fetchColumn();
+                if ($firstOpening !== false && $openingBalance == 0.0) {
+                    $openingBalance += (float)$firstOpening;
+                }
             }
 
             $sql = "
@@ -337,6 +399,7 @@ function handleShiftsRoutes(PDO $db, string $method, array $uriParts, ?string $q
 
         // GET /api/shifts/active?user_id=...
         if ($sub === 'active') {
+            autoCloseStalePreviousDayShifts($db);
             $userId = isset($queryParams['user_id']) ? (int)$queryParams['user_id'] : 0;
 
             if ($userId > 0) {
@@ -376,12 +439,13 @@ function handleShiftsRoutes(PDO $db, string $method, array $uriParts, ?string $q
                 $transactions = $txStmt->fetchAll();
             }
 
-            // Latest closed shift to suggest opening float
+            // Latest closed shift from TODAY only to suggest opening float (new day starts fresh at 0)
             $lastClosed = $db->query("
                 SELECT s.id, s.actual_cash, s.expected_cash, s.discrepancy, s.ended_at, u.full_name
                 FROM shift_sessions s
                 JOIN users u ON s.user_id = u.id
                 WHERE s.status != 'Open'
+                  AND date(s.started_at, '+5 hours') = date('now', '+5 hours')
                 ORDER BY s.id DESC LIMIT 1
             ")->fetch() ?: null;
 
@@ -439,6 +503,7 @@ function handleShiftsRoutes(PDO $db, string $method, array $uriParts, ?string $q
         }
 
         // GET /api/shifts - All shifts for Admin Audit & Reception history
+        autoCloseStalePreviousDayShifts($db);
         $stmt = $db->query("
             SELECT s.*, u.full_name, u.username, u.role
             FROM shift_sessions s
@@ -546,6 +611,7 @@ function handleShiftsRoutes(PDO $db, string $method, array $uriParts, ?string $q
 
         // POST /api/shifts/start
         if ($sub === 'start') {
+            autoCloseStalePreviousDayShifts($db);
             $userId = (int)($data['user_id'] ?? 0);
             $shiftType = trim($data['shift_type'] ?? 'Morning');
             $isOvertime = !empty($data['is_overtime']) || $shiftType === 'Overtime' ? 1 : 0;
@@ -565,11 +631,12 @@ function handleShiftsRoutes(PDO $db, string $method, array $uriParts, ?string $q
                 return;
             }
 
-            // Compare opening cash against previous closed shift's actual closing cash
+            // Compare opening cash against previous closed shift from TODAY only (daily reset on new day)
             $prevShift = $db->query("
                 SELECT id, actual_cash
                 FROM shift_sessions
                 WHERE status != 'Open' AND actual_cash IS NOT NULL
+                  AND date(started_at, '+5 hours') = date('now', '+5 hours')
                 ORDER BY id DESC LIMIT 1
             ")->fetch();
             $prevShiftId = $prevShift ? (int)$prevShift['id'] : null;

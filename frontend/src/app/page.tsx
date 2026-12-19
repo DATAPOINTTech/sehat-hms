@@ -130,10 +130,12 @@ export default function ReceptionDeskPage() {
       setActiveShift(res.active_shift);
       setShiftTx(res.transactions || []);
       setLastClosedShift(res.last_closed_shift || null);
-      if (res.last_closed_shift && !res.active_shift) {
+      if (!res.active_shift) {
         setStartShiftForm((prev) => ({
           ...prev,
-          opening_cash: String(res.last_closed_shift?.actual_cash ?? 0),
+          opening_cash: res.last_closed_shift
+            ? String(res.last_closed_shift.actual_cash ?? 0)
+            : '0',
         }));
       }
     } catch (e) {
