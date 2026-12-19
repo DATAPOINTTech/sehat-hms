@@ -5,11 +5,13 @@ import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import {
   X, User, Phone, Mail, MapPin, Calendar, Heart, FileText,
-  Activity, Bed, CreditCard, Download, ExternalLink, Printer, CheckCircle2, Pencil, Save
+  Activity, Bed, CreditCard, Download, ExternalLink, Printer, CheckCircle2,
+  CalendarPlus, Pencil, Save
 } from 'lucide-react';
 import { getPatientProfile, recordPayment, updatePatientRecord, getDoctors, getPanels, getActiveShift } from '@/lib/api';
 import { Patient, Consultation, LabOrder, Invoice, Appointment, Doctor, PanelItem } from '@/lib/types';
 import { useAuth } from '@/context/AuthContext';
+import ReceptionistBookModal from './ReceptionistBookModal';
 
 interface PatientProfileModalProps {
   patientId: number | null;
@@ -29,6 +31,7 @@ export default function PatientProfileModal({ patientId, onClose, onUpdate }: Pa
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [payingInvoiceId, setPayingInvoiceId] = useState<number | null>(null);
   const [payAmount, setPayAmount] = useState<string>('');
+  const [isBookModalOpen, setIsBookModalOpen] = useState<boolean>(false);
   const [isEditing, setIsEditing] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
   const [doctors, setDoctors] = useState<Doctor[]>([]);
@@ -321,7 +324,8 @@ export default function PatientProfileModal({ patientId, onClose, onUpdate }: Pa
   if (typeof document === 'undefined') return null;
 
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 overflow-y-auto">
+    <>
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 overflow-y-auto">
       <div className="relative w-full max-w-4xl bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col max-h-[90vh]">
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50">
@@ -356,6 +360,15 @@ export default function PatientProfileModal({ patientId, onClose, onUpdate }: Pa
           </div>
 
           <div className="flex items-center gap-2">
+            {patient && (
+              <button
+                onClick={() => setIsBookModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white rounded-xl shadow-sm transition"
+              >
+                <CalendarPlus className="w-3.5 h-3.5" />
+                Book Appointment
+              </button>
+            )}
             {!loading && patient && (
               <button
                 type="button"
@@ -1060,7 +1073,18 @@ export default function PatientProfileModal({ patientId, onClose, onUpdate }: Pa
           )}
         </div>
       </div>
-    </div>,
+    </div>
+      {patient && (
+        <ReceptionistBookModal
+          isOpen={isBookModalOpen}
+          onClose={() => setIsBookModalOpen(false)}
+          preselectedPatient={patient}
+          onBooked={() => {
+            if (onUpdate) onUpdate();
+          }}
+        />
+      )}
+    </>,
     document.body
   );
 }

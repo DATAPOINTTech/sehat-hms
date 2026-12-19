@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import {
   getQueue, getDoctors, callPatientToken, skipPatientToken,
-  bookAppointment, getPatients, registerPatient, getPanels, getRooms,
+  getPatients, registerPatient, getPanels, getRooms,
   getActiveShift, startShiftSession, closeShiftSession, recordAdvancePayment, getShiftStaff,
   getShiftSchedules, recordShiftOutflow
 } from '@/lib/api';
@@ -20,6 +20,7 @@ import {
 import { useAuth } from '@/context/AuthContext';
 import CountdownTimer from '@/components/CountdownTimer';
 import PatientProfileModal from '@/components/PatientProfileModal';
+import ReceptionistBookModal from '@/components/ReceptionistBookModal';
 import CashStatementModal from '@/components/CashStatementModal';
 import PermissionGuard from '@/components/PermissionGuard';
 
@@ -117,8 +118,6 @@ export default function ReceptionDeskPage() {
   const [selectedDoctorId, setSelectedDoctorId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [isWalkinModalOpen, setIsWalkinModalOpen] = useState(false);
-  const [walkinPatientId, setWalkinPatientId] = useState<number>(1);
-  const [walkinDoctorId, setWalkinDoctorId] = useState<number>(1);
   const [autoShiftAlert, setAutoShiftAlert] = useState<string | null>(null);
 
   const isAdmin = user?.role === 'Admin';
@@ -458,24 +457,6 @@ export default function ReceptionDeskPage() {
     }
   };
 
-  const handleWalkinSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      await bookAppointment({
-        patient_id: walkinPatientId,
-        doctor_id: walkinDoctorId,
-        booking_source: 'Walk-in',
-        appointment_date: new Date().toISOString().split('T')[0],
-        time_slot: 'Walk-in Now',
-        symptoms: 'Walk-in Clinic Visit',
-      });
-      setIsWalkinModalOpen(false);
-      fetchLiveQueue();
-    } catch (e) {
-      alert('Walk-in booking error: ' + e);
-    }
-  };
-
   const availableRooms = rooms.filter((r) => r.status === 'Available');
   const expectedCash = Number(activeShift?.expected_cash ?? 0);
   const actualCashInput = parseFloat(closeShiftForm.actual_cash);
@@ -531,6 +512,20 @@ export default function ReceptionDeskPage() {
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                <button
+                  onClick={() => setIsWalkinModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white/10 hover:bg-white/20 text-white text-xs font-semibold rounded-xl transition"
+                >
+                  <Search className="w-4 h-4" />
+                  Search MR &amp; Book
+                </button>
+                <button
+                  onClick={fetchLiveQueue}
+                  className="p-2 bg-white/10 hover:bg-white/20 text-white rounded-xl transition"
+                  title="Refresh Queue"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                </button>
                 <button
                   onClick={() => setIsRegisterOpen(true)}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-xl shadow transition"
@@ -1645,61 +1640,11 @@ export default function ReceptionDeskPage() {
           </div>
         )}
 
-        {/* Walk-in Modal */}
-        {isWalkinModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-            <div className="relative w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 p-6 space-y-4">
-              <h3 className="font-bold text-base text-slate-900 dark:text-white">Issue Walk-In Queue Token</h3>
-              <form onSubmit={handleWalkinSubmit} className="space-y-4">
-                <div>
-                  <label className="text-xs font-medium text-slate-700 dark:text-slate-300">Select Patient</label>
-                  <select
-                    value={walkinPatientId}
-                    onChange={(e) => setWalkinPatientId(Number(e.target.value))}
-                    className="w-full mt-1 px-3 py-2 text-sm border rounded-xl dark:bg-slate-800 dark:border-slate-700"
-                  >
-                    {patientsList.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.ipd_no ? `${p.ipd_no} / ` : ''}{p.mr_no} - {p.name} ({p.phone})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="text-xs font-medium text-slate-700 dark:text-slate-300">Select Doctor</label>
-                  <select
-                    value={walkinDoctorId}
-                    onChange={(e) => setWalkinDoctorId(Number(e.target.value))}
-                    className="w-full mt-1 px-3 py-2 text-sm border rounded-xl dark:bg-slate-800 dark:border-slate-700"
-                  >
-                    {doctors.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.name} ({d.specialty} - {d.room_no})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="flex justify-end gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setIsWalkinModalOpen(false)}
-                    className="px-4 py-2 text-xs font-semibold text-slate-500"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="px-4 py-2 text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white rounded-xl shadow-md"
-                  >
-                    Generate Token
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        )}
+        <ReceptionistBookModal
+          isOpen={isWalkinModalOpen}
+          onClose={() => setIsWalkinModalOpen(false)}
+          onBooked={fetchLiveQueue}
+        />
 
         {/* Patient Profile Modal */}
         {selectedPatientId && (
